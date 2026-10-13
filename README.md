@@ -2,7 +2,7 @@
 
 Detailed Node Breakdown & Communication Spec
 
-###1. Sensor Bridge Node (`ros_gz_bridge`)
+### 1. Sensor Bridge Node (`ros_gz_bridge`)
 * **Role**: System-level translation node connecting Gazebo's internal physics/rendering engine to the ROS 2 graph.
 * **Receives Data From:** Gazebo simulation engine.
 * **How it Receives:** Internal Gazebo Transport C++ API (`gz.msgs.Image`).
