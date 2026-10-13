@@ -160,8 +160,10 @@ There are 2 ways to set the configuration files :
 A complete Bash script that automates the generation of all boilerplate configuration files (package.xml, setup.py, and CMakeLists.txt) across every package in your addc_ws/src/ directory.
 
 You can save this script as generate_boilerplates.sh in your workspace root (~/addc_ws/), make it executable, and run it:
-The Automation Script (generate_boilerplates.sh)
 
+### The Automation Script (`generate_boilerplates.sh`)
+
+```bash
 #!/bin/bash
 
 # Ensure we are inside addc_ws/src
@@ -169,9 +171,9 @@ cd ~/addc_ws/src || { echo "addc_ws/src not found!"; exit 1; }
 
 echo "Generating boilerplate files for all packages..."
 
-### ==========================================
-### 1. DESCRIPTION PACKAGE (CMake)
-### ==========================================
+# ==========================================
+# 1. DESCRIPTION PACKAGE (CMake)
+# ==========================================
 cat << 'EOF' > description/package.xml
 <?xml version="1.0"?>
 <?xml-model href="http://download.ros.org/schema/package_format3.xsd" schematypens="http://www.w3.org/2001/XMLSchema"?>
@@ -203,9 +205,9 @@ ament_package()
 EOF
 
 
-### ==========================================
-### 2. PERCEPTION PACKAGE (Python)
-### ==========================================
+# ==========================================
+# 2. PERCEPTION PACKAGE (Python)
+# ==========================================
 cat << 'EOF' > perception/package.xml
 <?xml version="1.0"?>
 <?xml-model href="http://download.ros.org/schema/package_format3.xsd" schematypens="http://www.w3.org/2001/XMLSchema"?>
@@ -253,9 +255,9 @@ setup(
 EOF
 
 
-### ==========================================
-### 3. PATH PLANNER PACKAGE (Python)
-### ==========================================
+# ==========================================
+# 3. PATH PLANNER PACKAGE (Python)
+# ==========================================
 cat << 'EOF' > path_planner/package.xml
 <?xml version="1.0"?>
 <?xml-model href="http://download.ros.org/schema/package_format3.xsd" schematypens="http://www.w3.org/2001/XMLSchema"?>
@@ -301,14 +303,14 @@ setup(
 )
 EOF
 
-### Create missing resource marker directory for python packages
+# Create missing resource marker directory for python packages
 mkdir -p perception/resource path_planner/resource telemetry/resource mission/resource gcs/resource
 touch perception/resource/perception path_planner/resource/path_planner telemetry/resource/telemetry mission/resource/mission gcs/resource/gcs
 
 
-### ==========================================
-### 4. TELEMETRY PACKAGE (Python)
-### ==========================================
+# ==========================================
+# 4. TELEMETRY PACKAGE (Python)
+# ==========================================
 cat << 'EOF' > telemetry/package.xml
 <?xml version="1.0"?>
 <?xml-model href="http://download.ros.org/schema/package_format3.xsd" schematypens="http://www.w3.org/2001/XMLSchema"?>
@@ -355,9 +357,9 @@ setup(
 EOF
 
 
-### ==========================================
-### 5. MISSION PACKAGE (Python)
-### ==========================================
+# ==========================================
+# 5. MISSION PACKAGE (Python)
+# ==========================================
 cat << 'EOF' > mission/package.xml
 <?xml version="1.0"?>
 <?xml-model href="http://download.ros.org/schema/package_format3.xsd" schematypens="http://www.w3.org/2001/XMLSchema"?>
@@ -403,9 +405,9 @@ setup(
 EOF
 
 
-### ==========================================
-### 6. GCS PACKAGE (Python)
-### ==========================================
+# ==========================================
+# 6. GCS PACKAGE (Python)
+# ==========================================
 cat << 'EOF' > gcs/package.xml
 <?xml version="1.0"?>
 <?xml-model href="http://download.ros.org/schema/package_format3.xsd" schematypens="http://www.w3.org/2001/XMLSchema"?>
@@ -453,9 +455,9 @@ setup(
 EOF
 
 
-### ==========================================
-### 7. BRINGUP PACKAGE (CMake)
-### ==========================================
+# ==========================================
+# 7. BRINGUP PACKAGE (CMake)
+# ==========================================
 cat << 'EOF' > bringup/package.xml
 <?xml version="1.0"?>
 <?xml-model href="http://download.ros.org/schema/package_format3.xsd" schematypens="http://www.w3.org/2001/XMLSchema"?>
@@ -488,6 +490,21 @@ EOF
 
 cd ..
 echo "All boilerplate files generated successfully across all packages!"
+
+```
+
+### How to Run It:
+
+1. Save the code above into a file named `generate_boilerplates.sh` in your workspace root (`~/addc_ws/`).
+2. Run the following commands in your terminal:
+```bash
+chmod +x generate_boilerplates.sh
+./generate_boilerplates.sh
+
+```
+
+
+3. Your workspace is now fully configured and ready for you to write your node scripts!
 
 ### Method 2 : Ros2 Commands
 You can let ROS 2 generate them automatically using the ros2 pkg create command:
