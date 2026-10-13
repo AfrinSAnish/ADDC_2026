@@ -13,7 +13,7 @@ Detailed Node Breakdown & Communication Spec
   * **Protocol:** ROS 2 DDS
 
 ### 2. GPS & Telemetry Node (`telemetry_node`)
-* **Role:** Polls flight controller sensor data and bridges it into standard ROS 2 topics for monitoring and auxiliary nodes.
+* **Role:** Pulls flight controller sensor data and bridges it into standard ROS 2 topics for monitoring and auxiliary nodes.
 * **Receives Data From:** ArduPilot SITL (and later physical Pixhawk 6X).
 * **How it Receives:** MAVLink binary telemetry packets via UDP Port `14540` using the MAVSDK-Python asynchronous client library.
 * **Sends Data To:** Custom GCS Dashboard and optional logging systems.
