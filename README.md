@@ -51,20 +51,9 @@ Detailed Node Breakdown & Communication Spec
 * **Receives Data From:** Bridge Node (camera feed), Telemetry Node (GPS/Battery), and QR Detection Node (2-digit payload).
 * **How it Receives:** Subscribes to respective ROS 2 topics (`/drone/camera/image_raw`, `/drone/gps/fix`, `/drone/battery`, `/drone/qr_payload`) within a PyQt6 event loop thread.
 
-### 1. How the Mission Node Accesses GPS Data
-
-You raised a crucial point: **the mission node definitely needs GPS coordinates** to monitor position, verify waypoint arrivals, and execute search grids.
-
-With MAVSDK, there are two clean ways the mission node gets this data:
-
-1. **Direct MAVSDK Asynchronous Stream (Recommended for Mission Logic):**
-Because the `mission_node` uses MAVSDK to talk to ArduPilot SITL, it doesn't strictly *need* a separate ROS 2 topic for GPS. MAVSDK provides its own native, high-speed asynchronous telemetry stream (`async for position in drone.telemetry.position():`). The mission node can directly inspect latitude, longitude, and altitude in real time to make decisions (e.g., *"Am I within 1 meter of waypoint A?"*).
-2. **Subscribing to the ROS 2 Topic:**
-The `telemetry_node` publishes `/drone/gps/fix` primarily for the **Custom GCS Dashboard** and logging systems. However, if other ROS 2 nodes (like a safety monitor or logging node) need GPS without importing MAVSDK, they can simply subscribe to that ROS topic.
-
 ---
 
-### 2. Expanded Repository File Structure
+### Expanded Repository File Structure
 
 Here is the complete, expanded file structure mapping out every package, configuration file, and script for your simulation workspace:
 
