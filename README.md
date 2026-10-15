@@ -309,71 +309,24 @@ touch perception/resource/perception path_planner/resource/path_planner telemetr
 
 
 # ==========================================
-# 4. TELEMETRY PACKAGE (Python)
-# ==========================================
-cat << 'EOF' > telemetry/package.xml
-<?xml version="1.0"?>
-<?xml-model href="http://download.ros.org/schema/package_format3.xsd" schematypens="http://www.w3.org/2001/XMLSchema"?>
-<package format="3">
-  <name>telemetry</name>
-  <version>0.1.0</version>
-  <description>MAVSDK telemetry and GPS bridge package.</description>
-  <maintainer email="aj@todo.todo">aj</maintainer>
-  <license>Apache-2.0</license>
-  <depend>rclpy</depend>
-  <depend>sensor_msgs</depend>
-  <export>
-    <build_type>ament_python</build_type>
-  </export>
-</package>
-EOF
-
-cat << 'EOF' > telemetry/setup.py
-from setuptools import find_packages, setup
-
-package_name = 'telemetry'
-
-setup(
-    name=package_name,
-    version='0.1.0',
-    packages=find_packages(exclude=['test']),
-    data_files=[
-        ('share/ament_index/resource_index/packages', ['resource/' + package_name]),
-        ('share/' + package_name, ['package.xml']),
-    ],
-    install_requires=['setuptools'],
-    zip_safe=True,
-    maintainer='aj',
-    maintainer_email='aj@todo.todo',
-    description='Telemetry node',
-    license='Apache-2.0',
-    tests_require=['pytest'],
-    entry_points={
-        'console_scripts': [
-            'telemetry_node = telemetry.telemetry_node:main',
-        ],
-    },
-)
-EOF
-
-
-# ==========================================
-# 5. MISSION PACKAGE (Python)
+# 4. MISSION PACKAGE (Python)
 # ==========================================
 cat << 'EOF' > mission/package.xml
-<?xml version="1.0"?>
-<?xml-model href="http://download.ros.org/schema/package_format3.xsd" schematypens="http://www.w3.org/2001/XMLSchema"?>
 <package format="3">
   <name>mission</name>
   <version>0.1.0</version>
-  <description>Autonomy state machine and MAVSDK mission client.</description>
+  <description>Autonomy state machine and MAVSDK mission/telemetry client.</description>
   <maintainer email="aj@todo.todo">aj</maintainer>
   <license>Apache-2.0</license>
+  
   <depend>rclpy</depend>
+  <depend>sensor_msgs</depend> <!-- Added so it can publish GPS & Battery -->
+  
   <export>
     <build_type>ament_python</build_type>
   </export>
 </package>
+
 EOF
 
 cat << 'EOF' > mission/setup.py
@@ -393,7 +346,7 @@ setup(
     zip_safe=True,
     maintainer='aj',
     maintainer_email='aj@todo.todo',
-    description='Mission node',
+    description='Unified mission and telemetry node using MAVSDK',
     license='Apache-2.0',
     tests_require=['pytest'],
     entry_points={
@@ -402,11 +355,11 @@ setup(
         ],
     },
 )
+
 EOF
 
-
 # ==========================================
-# 6. GCS PACKAGE (Python)
+# 5. GCS PACKAGE (Python)
 # ==========================================
 cat << 'EOF' > gcs/package.xml
 <?xml version="1.0"?>
@@ -456,7 +409,7 @@ EOF
 
 
 # ==========================================
-# 7. BRINGUP PACKAGE (CMake)
+# 6. BRINGUP PACKAGE (CMake)
 # ==========================================
 cat << 'EOF' > bringup/package.xml
 <?xml version="1.0"?>
