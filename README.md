@@ -442,7 +442,70 @@ cd ..
 echo "All boilerplate files, setup.cfg, and __init__.py files generated successfully without overwriting active edits!"
 
 ```
+How to Run It:
 
+    Save the code above into a file named generate_boilerplates.sh in your workspace root (~/addc_ws/).
+    Run the following commands in your terminal:
+
+chmod +x generate_boilerplates.sh
+./generate_boilerplates.sh
+
+    Your workspace is now fully configured and ready for you to write your node scripts!
+
+Method 2 : Ros2 Commands
+
+You can let ROS 2 generate them automatically using the ros2 pkg create command:
+
+ros2 pkg create --build-type ament_python perception --dependencies rclpy sensor_msgs std_msgs
+
+When you run that command, ROS 2 automatically generates the exact package.xml (Format 3) and setup.py files for you with all the correct boilerplate syntax pre-populated
+
+When you generate packages using the native ROS 2 ros2 pkg create command, the boilerplate is mostly ready to go, but you need to customize a few specific sections so your nodes can compile, install, and run correctly.
+
+Here is exactly what you need to update:
+1. In package.xml (For Python packages)
+
+Open the generated package.xml in your package folder and check/update these fields:
+
+    Description & Maintainer: Update the <description>, <maintainer>, and <license> tags to match your project details.
+    Missing Dependencies: The ros2 pkg create command only adds the dependencies you pass in the terminal. If you later decide your node needs an extra library (like cv_bridge or pyzbar for perception), you must add it as a <depend> tag:
+
+<depend>cv_bridge</depend>
+<depend>geometry_msgs</depend>
+
+2. In setup.py (For Python packages)
+
+This is the most critical file to update because it tells ROS 2 how to find your executable code. Open setup.py and update:
+
+    Metadata: Update maintainer, maintainer_email, description, and license.
+    entry_points (Mandatory): By default, ros2 pkg create leaves the console_scripts section empty. You must fill this out so you can actually run your Python script using ros2 run. For example, in your perception package (src/perception/perception/setup.py), you must add your script mapping under entry_points:
+
+entry_points={
+    'console_scripts': [
+        'qr_detector_node = perception.qr_detector_node:main',
+    ],
+},
+
+(Format: 'executable_name = package_folder.file_name:main_function')
+3. In CMakeLists.txt (For description and bringup packages)
+
+Since description (holding your SDF models and worlds) and bringup (holding your launch files and bridge config YAML) are asset/C++ packages, you need to tell CMake to install those folders so ROS 2 can find them at runtime.
+
+Open CMakeLists.txt in description or bringup and add an install rule right before ament_package():
+
+# For the description package:
+install(
+  DIRECTORY launch models worlds
+  DESTINATION share/${PROJECT_NAME}
+)
+
+# For the bringup package:
+install(
+  DIRECTORY launch config
+  DESTINATION share/${PROJECT_NAME}
+)
+
+(Without this installation rule, running ros2 launch bringup sim_bringup.launch.py will fail because ROS 2 won't copy your launch files into the install/ workspace).
 ---
 
 ## Explanation of Folder Types and File Roles
@@ -476,6 +539,4 @@ To understand how a ROS 2 workspace functions, every file type inside these fold
 * **`__init__.py`:** Mandatory marker file ensuring Python packages are correctly recognized by module loaders and `find_packages()`.
 * **`*_node.py` (Executable Nodes):** Contains ROS 2 Node classes, QoS configurations (Best-Effort for cameras, Transient-Local for waypoints), and asynchronous MAVSDK client control loops.
 
-```
 
-```
