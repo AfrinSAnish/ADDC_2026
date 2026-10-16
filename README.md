@@ -1,4 +1,3 @@
-```markdown
 # ADDC
 
 ## Detailed Node Breakdown & Communication Spec
