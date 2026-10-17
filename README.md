@@ -493,13 +493,13 @@ Since description (holding your SDF models and worlds) and bringup (holding your
 
 Open CMakeLists.txt in description or bringup and add an install rule right before ament_package():
 
-# For the description package:
+### For the description package:
 install(
   DIRECTORY launch models worlds
   DESTINATION share/${PROJECT_NAME}
 )
 
-# For the bringup package:
+##`# For the bringup package:
 install(
   DIRECTORY launch config
   DESTINATION share/${PROJECT_NAME}
