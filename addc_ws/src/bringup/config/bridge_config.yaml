@@ -1,0 +1,13 @@
+# ros_gz_bridge: Gazebo Harmonic -> ROS 2 Jazzy
+- ros_topic_name: "/clock"
+  gz_topic_name: "/clock"
+  ros_type_name: "rosgraph_msgs/msg/Clock"
+  gz_type_name: "gz.msgs.Clock"
+  direction: GZ_TO_ROS
+
+# Downward camera defined in description/models/iris_cam/model.sdf (<topic>/drone/camera</topic>)
+- ros_topic_name: "/drone/camera/image_raw"
+  gz_topic_name: "/drone/camera"
+  ros_type_name: "sensor_msgs/msg/Image"
+  gz_type_name: "gz.msgs.Image"
+  direction: GZ_TO_ROS

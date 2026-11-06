@@ -1,0 +1,146 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Rotor FPV GCS</title>
+<script src="https://cdn.jsdelivr.net/npm/roslib@1/build/roslib.min.js"></script>
+<style>
+  :root { --bg:#0e1116; --panel:#171c24; --line:#2a3240; --fg:#e6e9ef; --dim:#8b95a7;
+          --ok:#3ecf8e; --warn:#f5b041; --bad:#ef5350; --acc:#4fa3ff; }
+  * { box-sizing:border-box; }
+  body { margin:0; background:var(--bg); color:var(--fg); font:14px/1.4 system-ui, sans-serif; }
+  header { display:flex; align-items:center; gap:16px; padding:10px 16px; border-bottom:1px solid var(--line); }
+  header h1 { font-size:16px; margin:0; letter-spacing:.5px; }
+  .pill { padding:2px 10px; border-radius:99px; font-size:12px; background:var(--line); }
+  .pill.ok { background:#1d3b2e; color:var(--ok); } .pill.bad { background:#3b1d1d; color:var(--bad); }
+  main { display:grid; grid-template-columns: 1fr 360px; gap:12px; padding:12px; }
+  @media (max-width: 900px) { main { grid-template-columns: 1fr; } }
+  .panel { background:var(--panel); border:1px solid var(--line); border-radius:10px; padding:12px; }
+  .panel h2 { font-size:12px; text-transform:uppercase; letter-spacing:1px; color:var(--dim); margin:0 0 8px; }
+  #video { width:100%; aspect-ratio:4/3; background:#000; border-radius:6px; object-fit:contain; }
+  #qr { font: 700 96px/1 ui-monospace, monospace; text-align:center; letter-spacing:12px; padding:12px 0; color:var(--dim); }
+  #qr.found { color:var(--ok); }
+  .grid { display:grid; grid-template-columns:1fr 1fr; gap:6px 12px; }
+  .k { color:var(--dim); font-size:12px; } .v { font: 600 15px ui-monospace, monospace; }
+  #state { font:700 22px ui-monospace, monospace; color:var(--acc); }
+  #note { color:var(--dim); min-height:1.4em; }
+  #timer { font:700 34px ui-monospace, monospace; }
+  button { width:100%; padding:12px; border:0; border-radius:8px; font-weight:700; font-size:15px; cursor:pointer; margin-top:8px; }
+  .start { background:var(--ok); color:#06210f; } .abort { background:var(--bad); color:#fff; }
+  .sec { background:var(--line); color:var(--fg); }
+  textarea { width:100%; height:92px; background:#0b0e13; color:var(--fg); border:1px solid var(--line);
+             border-radius:6px; font:12px ui-monospace, monospace; padding:6px; }
+  #log { height:140px; overflow:auto; font:12px ui-monospace, monospace; color:var(--dim); white-space:pre-wrap; }
+  .side { display:flex; flex-direction:column; gap:12px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>TEAM ROTOR FPV · ADDC GCS</h1>
+  <span id="conn" class="pill bad">ROS disconnected</span>
+  <span id="mode" class="pill">mode —</span>
+  <span id="armed" class="pill">disarmed</span>
+</header>
+<main>
+  <div class="side">
+    <div class="panel">
+      <h2>Downward camera (annotated)</h2>
+      <img id="video" alt="camera stream">
+    </div>
+    <div class="panel"><h2>Log</h2><div id="log"></div></div>
+  </div>
+
+  <div class="side">
+    <div class="panel">
+      <h2>QR access digits → ground operative</h2>
+      <div id="qr">--</div>
+    </div>
+    <div class="panel">
+      <h2>Mission</h2>
+      <div id="state">—</div>
+      <div id="note"></div>
+      <div id="timer">0:00</div>
+      <div class="k">elapsed · limit 5:00 (auto-RTL at 4:15)</div>
+      <button class="start" id="btnStart">START MISSION</button>
+      <button class="abort" id="btnAbort">ABORT → RTL</button>
+    </div>
+    <div class="panel">
+      <h2>Telemetry</h2>
+      <div class="grid">
+        <div><div class="k">Rel alt</div><div class="v" id="alt">—</div></div>
+        <div><div class="k">Heading</div><div class="v" id="hdg">—</div></div>
+        <div><div class="k">Battery</div><div class="v" id="batt">—</div></div>
+        <div><div class="k">GPS</div><div class="v" id="gps">—</div></div>
+        <div><div class="k">Lat</div><div class="v" id="lat">—</div></div>
+        <div><div class="k">Lon</div><div class="v" id="lon">—</div></div>
+        <div><div class="k">Waypoint</div><div class="v" id="wp">—</div></div>
+        <div><div class="k">In air</div><div class="v" id="air">—</div></div>
+      </div>
+    </div>
+    <div class="panel">
+      <h2>Boundary corners (lat, lon per line)</h2>
+      <textarea id="bnd" placeholder="12.9691551, 79.1558539&#10;12.9691551, 79.1562226&#10;12.9695144, 79.1562226&#10;12.9695144, 79.1558539"></textarea>
+      <button class="sec" id="btnBnd">SEND BOUNDARY (re-plans search)</button>
+      <button class="sec" id="btnReset">Reset QR detector</button>
+    </div>
+  </div>
+</main>
+
+<script>
+const host = location.hostname || 'localhost';
+const $ = id => document.getElementById(id);
+const log = m => { const l = $('log'); l.textContent = new Date().toLocaleTimeString() + '  ' + m + '\n' + l.textContent; };
+
+$('video').src = `http://${host}:8080/stream?topic=/drone/debug_image&type=mjpeg&quality=60`;
+$('video').onerror = () => setTimeout(() => $('video').src = $('video').src.split('&t=')[0] + '&t=' + Date.now(), 2000);
+
+const ros = new ROSLIB.Ros({ url: `ws://${host}:9090` });
+const setConn = (ok, txt) => { $('conn').className = 'pill ' + (ok ? 'ok' : 'bad'); $('conn').textContent = txt; };
+ros.on('connection', () => { setConn(true, 'ROS connected'); log('connected to rosbridge'); });
+ros.on('error', () => setConn(false, 'ROS error'));
+ros.on('close', () => { setConn(false, 'ROS disconnected'); setTimeout(() => ros.connect(`ws://${host}:9090`), 2000); });
+
+const topic = (name, type) => new ROSLIB.Topic({ ros, name, messageType: type });
+const tStart = topic('/drone/mission_start', 'std_msgs/msg/Empty');
+const tAbort = topic('/drone/mission_abort', 'std_msgs/msg/Empty');
+const tReset = topic('/drone/qr_reset', 'std_msgs/msg/Empty');
+const tBnd = topic('/drone/boundary', 'std_msgs/msg/Float64MultiArray');
+
+let lastState = '';
+topic('/drone/status', 'std_msgs/msg/String').subscribe(m => {
+  const s = JSON.parse(m.data);
+  $('state').textContent = s.state; $('note').textContent = s.note || '';
+  if (s.state !== lastState) { log('STATE ' + s.state + ' ' + (s.note || '')); lastState = s.state; }
+  $('mode').textContent = 'mode ' + s.mode;
+  $('armed').textContent = s.armed ? 'ARMED' : 'disarmed';
+  $('armed').className = 'pill ' + (s.armed ? 'bad' : '');
+  $('alt').textContent = s.rel_alt.toFixed(1) + ' m';
+  $('hdg').textContent = s.heading + '°';
+  $('batt').textContent = s.batt_pct != null ? `${s.batt_pct}% ${s.batt_v}V` : '—';
+  $('gps').textContent = s.gps_ok ? 'OK' : 'NO FIX';
+  $('lat').textContent = s.lat != null ? s.lat.toFixed(7) : '—';
+  $('lon').textContent = s.lon != null ? s.lon.toFixed(7) : '—';
+  $('wp').textContent = `${s.wp}/${s.n_wp}`;
+  $('air').textContent = s.in_air ? 'yes' : 'no';
+  const e = s.elapsed || 0;
+  $('timer').textContent = `${Math.floor(e / 60)}:${String(Math.floor(e % 60)).padStart(2, '0')}`;
+  $('timer').style.color = e > 255 ? 'var(--bad)' : e > 180 ? 'var(--warn)' : 'var(--fg)';
+  if (s.qr) showQR(s.qr);
+});
+
+function showQR(d) { if ($('qr').textContent !== d) log('QR DIGITS: ' + d); $('qr').textContent = d; $('qr').className = 'found'; }
+topic('/drone/qr_payload', 'std_msgs/msg/String').subscribe(m => showQR(m.data));
+
+$('btnStart').onclick = () => { if (confirm('Flight Marshal gave the start signal? Start mission.')) { tStart.publish({}); log('START sent'); } };
+$('btnAbort').onclick = () => { tAbort.publish({}); log('ABORT sent'); };
+$('btnReset').onclick = () => { tReset.publish({}); $('qr').textContent = '--'; $('qr').className = ''; log('QR reset'); };
+$('btnBnd').onclick = () => {
+  const nums = $('bnd').value.split(/[\s,;]+/).filter(Boolean).map(Number);
+  if (nums.length < 6 || nums.length % 2 || nums.some(isNaN)) { alert('Need at least 3 "lat, lon" lines'); return; }
+  tBnd.publish({ layout: { dim: [], data_offset: 0 }, data: nums });
+  log(`boundary sent (${nums.length / 2} corners)`);
+};
+</script>
+</body>
+</html>

@@ -1,13 +1,14 @@
 <?xml version="1.0"?>
-<?xml-model href="[http://download.ros.org/schema/package_format3.xsd](http://download.ros.org/schema/package_format3.xsd)" schematypens="[http://www.w3.org/2001/XMLSchema](http://www.w3.org/2001/XMLSchema)"?>
+<?xml-model href="http://download.ros.org/schema/package_format3.xsd" schematypens="http://www.w3.org/2001/XMLSchema"?>
 <package format="3">
   <name>path_planner</name>
-  <version>0.1.0</version>
-  <description>Search pattern and waypoint generation package.</description>
+  <version>0.2.0</version>
+  <description>Lawnmower search over the boundary polygon.</description>
   <maintainer email="aj@todo.todo">aj</maintainer>
   <license>Apache-2.0</license>
   <depend>rclpy</depend>
   <depend>geometry_msgs</depend>
+  <depend>std_msgs</depend>
   <export>
     <build_type>ament_python</build_type>
   </export>

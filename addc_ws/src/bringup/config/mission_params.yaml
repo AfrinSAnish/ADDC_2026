@@ -1,0 +1,58 @@
+# ======================================================================
+#  ADDC 2026-27 mission parameters  (ArduPilot SITL + Gazebo Harmonic)
+#
+#  BOUNDARY: flat list  [lat1, lon1, lat2, lon2, ...]  — corners in order.
+#  The values below are a 40 m x 40 m box around the SITL home used in the
+#  guide (--custom-location=12.969200,79.155900,215,0). On competition day,
+#  paste the organisers' corners here OR send them from the web GCS.
+#  The SAME list must be in path_planner_node and mission_node.
+# ======================================================================
+
+qr_detector_node:
+  ros__parameters:
+    image_topic: /drone/camera/image_raw
+    verify_frames: 4            # identical decodes in a row before publishing
+    expected_digits: 2
+    aruco_dict: DICT_4X4_50
+    aruco_gives_digits: false   # true only if the organisers encode digits in an ArUco ID
+    publish_debug: true
+    max_rate_hz: 15.0
+
+path_planner_node:
+  ros__parameters:
+    boundary: [12.9691551, 79.1558539,
+               12.9691551, 79.1562226,
+               12.9695144, 79.1562226,
+               12.9695144, 79.1558539]
+    search_alt: 7.0             # m — must match mission_node.search_alt
+    camera_hfov_deg: 80.0       # must match the camera in the model / real camera
+    overlap: 0.25               # lane overlap fraction
+    lane_spacing: 0.0           # 0 = auto from search_alt + hfov
+    boundary_margin_m: 3.0      # fly this far inside the boundary
+    max_segment_m: 0.0
+
+mission_node:
+  ros__parameters:
+    system_address: "udpin://0.0.0.0:14540"   # MAVSDK v2+ syntax. Older MAVSDK: "udp://:14540"
+    boundary: [12.9691551, 79.1558539,
+               12.9691551, 79.1562226,
+               12.9695144, 79.1562226,
+               12.9695144, 79.1558539]
+    search_alt: 7.0             # m AGL — lawnmower height (find the cache / ArUco)
+    scan_alt: 2.5               # m AGL — decode the QR
+    scan_alt_low: 1.8           # m AGL — second try if scan_alt fails
+    cruise_speed: 5.0           # m/s
+    accept_radius_m: 1.5
+    wp_timeout_s: 120.0
+    takeoff_timeout_s: 100.0
+    center_tolerance: 0.12      # normalised image offset counted as "centred"
+    center_max_iter: 6
+    scan_timeout_s: 60.0
+    mission_time_limit_s: 1500.0 # rulebook: 5 min total
+    rtl_reserve_s: 45.0         # force RTL at 300-45 = 255 s
+    low_battery_pct: 25.0
+    geofence_margin_m: 2.0      # tolerance outside boundary before forced RTL
+    camera_hfov_deg: 80.0
+    image_aspect: 0.75          # height / width (1280x960)
+    sighting_min_count: 3       # detections needed to break off the search
+    auto_start: false           # true = take off as soon as ready (sim only!)

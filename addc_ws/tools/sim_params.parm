@@ -1,0 +1,32 @@
+# ArduPilot SITL params for the ADDC sim  (loaded with --add-param-file)
+# Speeds
+# cm/s horizontal (5 m/s)
+WPNAV_SPEED      500
+WPNAV_SPEED_UP   250
+WPNAV_SPEED_DN   150
+WPNAV_ACCEL      250
+LAND_SPEED       50
+# Return to launch: climb to 8 m, then come home and LAND
+# cm
+RTL_ALT          800
+# 0 = land at home
+RTL_ALT_FINAL    0
+RTL_LOIT_TIME    0
+# 0 = use WPNAV_SPEED
+RTL_SPEED        0
+# Geofence backup (mission_node also checks the polygon)
+FENCE_ENABLE     1
+# altitude + circle
+FENCE_TYPE       3
+FENCE_ALT_MAX    15
+FENCE_RADIUS     80
+# RTL
+FENCE_ACTION     1
+# Failsafes
+# sim: no GCS heartbeat requirement (set 1 on the real drone)
+FS_GCS_ENABLE    0
+# RTL
+BATT_FS_LOW_ACT  2
+
+FRAME_CLASS 1
+FRAME_TYPE 1
