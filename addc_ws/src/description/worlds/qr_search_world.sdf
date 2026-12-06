@@ -71,9 +71,11 @@
       <material><diffuse>1 1 1 1</diffuse></material></visual></link></model>
 
     <!-- home / landing pad -->
-    <model name="home_pad"><static>true</static><pose>0 0 0.001 0 0 0</pose>
-      <link name="l"><visual name="v"><geometry><box><size>2 2 0.002</size></box></geometry>
-      <material><diffuse>0.9 0.6 0.1 1</diffuse><ambient>0.9 0.6 0.1 1</ambient></material></visual></link></model>
+    <include>
+      <uri>model://landing_pad</uri>
+      <name>home_pad</name>
+      <pose>0 0 0 0 0 0</pose>
+    </include>
 
     <include>
       <uri>model://qr_cache</uri>

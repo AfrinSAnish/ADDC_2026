@@ -17,6 +17,10 @@ qr_detector_node:
     aruco_gives_digits: false   # true only if the organisers encode digits in an ArUco ID
     publish_debug: true
     max_rate_hz: 15.0
+    pad_aruco_id: 0             # ArUco id on our landing pad (-1 = none); never treated as the cache
+    sheet_detect: true          # locate the white sheet when the code is too small to read
+    sheet_size_m: [0.297, 0.42] # A3; a square 0.42 m print also matches
+    camera_hfov_deg: 48.5       # same camera as below (sets the expected sheet size in pixels)
 
 path_planner_node:
   ros__parameters:
@@ -48,7 +52,8 @@ mission_node:
     takeoff_timeout_s: 100.0
     center_tolerance: 0.12      # normalised image offset counted as "centred"
     center_max_iter: 6
-    scan_timeout_s: 60.0
+    scan_timeout_s: 15.0        # max wait for the digits once over the cache (the operative is waiting!)
+    scan_give_up_s: 6.0         # no QR/ArUco at scan height for this long -> not the cache, resume search
     mission_time_limit_s: 300.0  # rulebook: 5 min total (raise only for long debug runs)
     rtl_reserve_s: 45.0         # force RTL at 300-45 = 255 s
     low_battery_pct: 25.0
@@ -57,3 +62,7 @@ mission_node:
     image_aspect: 0.5625        # height / width (1280x720, Logitech C270)
     sighting_min_count: 3       # detections needed to break off the search
     auto_start: false           # true = take off as soon as ready (sim only!)
+    precision_land: true        # centre on the pad ArUco (pad_aruco_id) before landing; GPS fallback
+    land_steps: [4.0, 2.5]      # m — centre at each height, then LAND straight down
+    fence_boundary: [0.0]       # FLIGHT boundary incl. launch zone, flat lat,lon list. [0.0] = use
+                                # `boundary`. Uploaded to ArduPilot as its polygon fence too.

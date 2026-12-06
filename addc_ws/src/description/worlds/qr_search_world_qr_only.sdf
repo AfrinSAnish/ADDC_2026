@@ -1,0 +1,100 @@
+<?xml version="1.0"?>
+<!--
+  ADDC 2026-27 sim arena — QR-ONLY variant: cache has only the QR (rulebook 4.4.1),
+  no ArUco helper, plus a decoy A3 sheet on the first search lane at (10 E, 0.5 N).
+  World frame is ENU (x = East, y = North) — same convention as ardupilot_gazebo's iris_runway.
+  The drone spawns at the origin = SITL home (pass the SAME lat/lon to sim_vehicle.py).
+  Boundary (white poles): 40 x 40 m box from (-5,-5) to (35,35) — matches mission_params.yaml.
+  Cache: (15 E, 20 N). Move it around between runs to test the search!
+-->
+<sdf version="1.9">
+  <world name="qr_search">
+    <physics name="1ms" type="ignore">
+      <max_step_size>0.001</max_step_size>
+      <real_time_factor>1.0</real_time_factor>
+    </physics>
+
+    <plugin filename="gz-sim-physics-system" name="gz::sim::systems::Physics"/>
+    <plugin filename="gz-sim-sensors-system" name="gz::sim::systems::Sensors">
+      <render_engine>ogre2</render_engine>
+    </plugin>
+    <plugin filename="gz-sim-user-commands-system" name="gz::sim::systems::UserCommands"/>
+    <plugin filename="gz-sim-scene-broadcaster-system" name="gz::sim::systems::SceneBroadcaster"/>
+    <plugin filename="gz-sim-imu-system" name="gz::sim::systems::Imu"/>
+
+    <scene>
+      <ambient>0.8 0.8 0.8 1</ambient>
+      <background>0.7 0.8 0.95 1</background>
+      <sky></sky>
+    </scene>
+
+    <spherical_coordinates>
+      <latitude_deg>12.9692</latitude_deg>
+      <longitude_deg>79.1559</longitude_deg>
+      <elevation>215</elevation>
+      <heading_deg>0</heading_deg>
+      <surface_model>EARTH_WGS84</surface_model>
+    </spherical_coordinates>
+
+    <light type="directional" name="sun">
+      <cast_shadows>true</cast_shadows>
+      <pose>0 0 30 0 0 0</pose>
+      <diffuse>0.9 0.9 0.9 1</diffuse>
+      <specular>0.2 0.2 0.2 1</specular>
+      <direction>-0.4 0.3 -0.9</direction>
+    </light>
+
+    <model name="ground_plane">
+      <static>true</static>
+      <link name="link">
+        <collision name="collision">
+          <geometry><plane><normal>0 0 1</normal><size>300 300</size></plane></geometry>
+        </collision>
+        <visual name="visual">
+          <geometry><plane><normal>0 0 1</normal><size>300 300</size></plane></geometry>
+          <material><diffuse>0.35 0.5 0.3 1</diffuse><ambient>0.35 0.5 0.3 1</ambient></material>
+        </visual>
+      </link>
+    </model>
+
+    <!-- boundary corner poles (visual only) -->
+    <model name="pole_sw"><static>true</static><pose>-5 -5 1 0 0 0</pose>
+      <link name="l"><visual name="v"><geometry><cylinder><radius>0.1</radius><length>2</length></cylinder></geometry>
+      <material><diffuse>1 1 1 1</diffuse></material></visual></link></model>
+    <model name="pole_se"><static>true</static><pose>35 -5 1 0 0 0</pose>
+      <link name="l"><visual name="v"><geometry><cylinder><radius>0.1</radius><length>2</length></cylinder></geometry>
+      <material><diffuse>1 1 1 1</diffuse></material></visual></link></model>
+    <model name="pole_ne"><static>true</static><pose>35 35 1 0 0 0</pose>
+      <link name="l"><visual name="v"><geometry><cylinder><radius>0.1</radius><length>2</length></cylinder></geometry>
+      <material><diffuse>1 1 1 1</diffuse></material></visual></link></model>
+    <model name="pole_nw"><static>true</static><pose>-5 35 1 0 0 0</pose>
+      <link name="l"><visual name="v"><geometry><cylinder><radius>0.1</radius><length>2</length></cylinder></geometry>
+      <material><diffuse>1 1 1 1</diffuse></material></visual></link></model>
+
+    <!-- home / landing pad -->
+    <include>
+      <uri>model://landing_pad</uri>
+      <name>home_pad</name>
+      <pose>0 0 0 0 0 0</pose>
+    </include>
+
+    <include>
+      <uri>model://qr_cache_plain</uri>
+      <name>intelligence_cache</name>
+      <pose>15 20 0 0 0 0.4</pose>
+    </include>
+
+    <include>
+      <uri>model://decoy_sheet</uri>
+      <name>decoy</name>
+      <pose>10 0.5 0 0 0 0.3</pose>
+    </include>
+
+    <!-- drone: yaw 90 deg so the nose points North (ArduPilot heading 0) -->
+    <include>
+      <uri>model://iris_cam</uri>
+      <name>drone</name>
+      <pose degrees="true">0 0 0.195 0 0 90</pose>
+    </include>
+  </world>
+</sdf>

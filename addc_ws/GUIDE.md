@@ -59,6 +59,25 @@ Expected: TAKEOFF 7 m → SEARCH lawnmower → target seen → CENTER → SCAN a
 - `sighting_min_count`: raise if false detections break the search.
 - `rtl_reserve_s`: time needed to fly home + land from the far corner.
 
+## 6. Rulebook-faithful test (QR only, no ArUco helper)
+```bash
+ros2 launch bringup sim_bringup.launch.py world:=qr_search_world_qr_only.sdf
+```
+Cache carries ONLY the QR (rulebook 4.4.1) and a decoy A3 sheet lies on the 3rd search lane.
+Expected: decoy spotted as `sheet` -> descend -> "No QR/ArUco visible ... not the cache" ->
+"resuming search" -> real cache -> QR 48 -> RETURN -> LAND (centres on the pad ArUco id 0) -> DONE.
+
+- **Sheet locator**: when the code is too small to read, the detector finds a white A3/square sheet
+  of the size expected for the current altitude that has printed content, and the drone goes down
+  to read it. Misses are remembered and skipped.
+- **Precision landing**: put ArUco id 0 (DICT_4X4_50, `tools/generate_markers.py --pad-id 0`,
+  print at 0.6 m) on the home pad. No marker seen -> plain GPS landing.
+- **Geofence**: the boundary is also uploaded to ArduPilot as its polygon fence (backstop if
+  mission_node dies). If the launch zone is OUTSIDE the search area, set `fence_boundary` to the
+  full flight boundary or ArduPilot will refuse to arm (the node refuses to upload in that case).
+- **Slow sim** (real_time_factor < 0.5): MAVSDK logs "heartbeats timed out" and can drop the link;
+  this is a sim artifact (heartbeats arrive in sim time). Close other apps / use headless:=true.
+
 ## Troubleshooting
 - **No image / black image**: Sensors plugin needs a GPU (ogre2). Try `export LIBGL_ALWAYS_SOFTWARE=1` on VMs.
 - **`model://iris_with_ardupilot` not found**: GZ_SIM_RESOURCE_PATH must include `~/ardupilot_gazebo/models`.

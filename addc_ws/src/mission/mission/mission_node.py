@@ -4,12 +4,16 @@ mission_node  —  ADDC 2026-27 autonomy state machine + the ONLY MAVLink client
 
 Flow:
   WAIT_READY -> WAIT_START -> TAKEOFF -> SEARCH (lawnmower) -> CENTER (over cache)
-  -> SCAN (descend, wait for QR) -> RETURN (RTL, ArduPilot lands at home) -> DONE
+  -> SCAN (descend, wait for QR) -> RETURN (fly home) -> LAND (centre on the pad marker) -> DONE
+  A sighting that turns out to have no code (e.g. a plain white sheet) is remembered as a
+  miss; the drone climbs back and resumes the lawnmower where it left off.
 
 ROS interface
   Subscribes:
     /drone/path_waypoints   geometry_msgs/PoseArray   (lat, lon, rel_alt) from path_planner
-    /drone/target_offset    geometry_msgs/PointStamped from qr_detector (normalised image offset)
+    /drone/target_offset    geometry_msgs/PointStamped from qr_detector (normalised image offset;
+                            z = kind: 1.0 QR, 0.6 ArUco, 0.3 white sheet)
+    /drone/pad_offset       geometry_msgs/PointStamped landing-pad marker (precision landing)
     /drone/qr_payload       std_msgs/String  verified 2 digits
     /drone/boundary         std_msgs/Float64MultiArray  boundary update from GCS (geofence check)
     /drone/mission_start    std_msgs/Empty   START button (Flight Marshal signal)
@@ -32,6 +36,7 @@ Threads: rclpy spins in a background thread; MAVSDK runs on asyncio in the main 
 """
 import asyncio
 import json
+import logging
 import math
 import threading
 import time
@@ -48,6 +53,7 @@ from std_msgs.msg import String, Empty, Float64MultiArray
 from mavsdk import System
 from mavsdk.action import ActionError
 from mavsdk.telemetry import FlightMode
+from mavsdk.geofence import Point, Polygon, FenceType, GeofenceData
 
 R_EARTH = 6378137.0
 # MAVSDK reports ArduPilot modes with PX4 names: STABILIZE->STABILIZED, ALT_HOLD->ALTCTL,
@@ -128,9 +134,20 @@ class MissionNode(Node):
             'aspect': float(d('image_aspect', 0.75).value),        # height / width
             'sighting_min': int(d('sighting_min_count', 3).value),
             'auto_start': bool(d('auto_start', False).value),
+            'scan_give_up': float(d('scan_give_up_s', 6.0).value),
+            'precision_land': bool(d('precision_land', True).value),
+            'land_steps': [float(v) for v in d('land_steps', [4.0, 2.5]).value],
+            'fence_boundary': list(d('fence_boundary', [0.0]).value),
         }
         b = self.p['boundary']
         self.boundary = [(b[i], b[i + 1]) for i in range(0, len(b) - 1, 2)] if len(b) >= 6 else []
+        # geofence = the FLIGHT boundary (must contain the launch point). Defaults to the search
+        # boundary; set fence_boundary separately if the launch zone is outside the search area.
+        f = self.p['fence_boundary']
+        self.fence_from_param = len(f) >= 6
+        self.fence = ([(f[i], f[i + 1]) for i in range(0, len(f) - 1, 2)]
+                      if self.fence_from_param else list(self.boundary))
+        self.fence_dirty = True
 
         # shared state (written by ROS callbacks + MAVSDK tasks, read by mission loop)
         self.lock = threading.Lock()
@@ -139,7 +156,8 @@ class MissionNode(Node):
                     'batt_v': None, 'gps_ok': False, 'home_ok': False, 'last_pos_t': 0.0}
         self.waypoints = []
         self.qr = None
-        self.sightings = deque(maxlen=8)    # (t, lat, lon, kind)
+        self.sightings = deque(maxlen=8)    # (t, lat, lon, kind, err)
+        self.pad_sightings = deque(maxlen=8)  # (t, lat, lon, err)
         self.start_evt = threading.Event()
         self.abort_evt = threading.Event()
         self.state = 'WAIT_READY'
@@ -152,6 +170,7 @@ class MissionNode(Node):
         self.create_subscription(PoseArray, '/drone/path_waypoints', self.on_wps, latched)
         self.create_subscription(String, '/drone/qr_payload', self.on_qr, latched)
         self.create_subscription(PointStamped, '/drone/target_offset', self.on_offset, 10)
+        self.create_subscription(PointStamped, '/drone/pad_offset', self.on_pad, 10)
         self.create_subscription(Float64MultiArray, '/drone/boundary', self.on_boundary, 10)
         self.create_subscription(Empty, '/drone/mission_start', lambda _: self.start_evt.set(), 10)
         self.create_subscription(Empty, '/drone/mission_abort', self.on_abort, 10)
@@ -182,43 +201,74 @@ class MissionNode(Node):
         if len(b) >= 6 and len(b) % 2 == 0:
             with self.lock:
                 self.boundary = [(b[i], b[i + 1]) for i in range(0, len(b), 2)]
+                if not self.fence_from_param:
+                    self.fence = list(self.boundary)
+                    self.fence_dirty = True
 
     def on_abort(self, _):
         self.get_logger().warn('ABORT received from GCS')
         self.abort_evt.set()
 
-    def on_offset(self, msg):
-        """Convert the image offset into a lat/lon estimate of the target using current pose."""
+    def offset_to_latlon(self, x, y):
+        """Normalised image offset (x right, y down) -> lat/lon on the ground under the camera."""
         with self.lock:
             lat, lon, alt, hdg = self.tel['lat'], self.tel['lon'], self.tel['rel_alt'], self.tel['heading']
         if lat is None or alt < 0.8:
-            return
+            return None
         half_w = alt * math.tan(self.p['hfov'] / 2.0)
         half_h = half_w * self.p['aspect']
-        right = msg.point.x * half_w            # image right  = body right
-        fwd = -msg.point.y * half_h             # image up     = body forward
+        right = x * half_w                      # image right  = body right
+        fwd = -y * half_h                       # image up     = body forward
         h = math.radians(hdg)
         north = fwd * math.cos(h) - right * math.sin(h)
         east = fwd * math.sin(h) + right * math.cos(h)
-        tlat, tlon = move(lat, lon, north, east)
+        return move(lat, lon, north, east)
+
+    def on_offset(self, msg):
+        ll = self.offset_to_latlon(msg.point.x, msg.point.y)
+        if ll is None:
+            return
         with self.lock:
-            self.sightings.append((time.monotonic(), tlat, tlon, msg.point.z,
+            self.sightings.append((time.monotonic(), ll[0], ll[1], msg.point.z,
                                    math.hypot(msg.point.x, msg.point.y)))
 
+    def on_pad(self, msg):
+        ll = self.offset_to_latlon(msg.point.x, msg.point.y)
+        if ll is None:
+            return
+        with self.lock:
+            self.pad_sightings.append((time.monotonic(), ll[0], ll[1],
+                                       math.hypot(msg.point.x, msg.point.y)))
+
     # ---------------- helpers used by the mission loop
-    def target_estimate(self, max_age=2.0, min_count=1):
+    @staticmethod
+    def kind_of(z):
+        return 'qr' if z > 0.8 else ('aruco' if z > 0.45 else 'sheet')
+
+    def target_estimate(self, max_age=2.0, min_count=1, exclude=(), exclude_r=4.0):
+        """Average recent sightings of the best kind seen (QR > ArUco > sheet), ignoring places
+        in `exclude` (already checked, no code there). Returns (lat, lon, err, kind) or None."""
         now = time.monotonic()
         with self.lock:
-            recent = [s for s in self.sightings if now - s[0] < max_age]
+            recent = [s for s in self.sightings if now - s[0] < max_age
+                      and all(dist_m(s[1], s[2], a, b) > exclude_r for a, b in exclude)]
         if len(recent) < min_count:
             return None
-        # prefer QR sightings over ArUco
-        qr = [s for s in recent if s[3] > 0.5]
-        use = qr if qr else recent
+        for kind in ('qr', 'aruco', 'sheet'):
+            use = [s for s in recent if self.kind_of(s[3]) == kind]
+            if use:
+                break
         lat = sum(s[1] for s in use) / len(use)
         lon = sum(s[2] for s in use) / len(use)
-        err = use[-1][4]
-        return lat, lon, err
+        return lat, lon, use[-1][4], kind
+
+    def pad_estimate(self, max_age=1.0):
+        now = time.monotonic()
+        with self.lock:
+            use = [s for s in self.pad_sightings if now - s[0] < max_age]
+        if not use:
+            return None
+        return (sum(s[1] for s in use) / len(use), sum(s[2] for s in use) / len(use), use[-1][3])
 
     def set_state(self, s, note=''):
         self.state, self.note = s, note
@@ -272,6 +322,7 @@ class Mission:
         self.rtl_reason = None          # set by safety monitor
         self.manual = False
         self.streams = []               # telemetry tasks; if they end, mavsdk_server is gone
+        self.home = None                # (lat, lon) where we armed = landing pad
         self.link_dead = False
 
     # ---------- telemetry streams
@@ -304,7 +355,8 @@ class Mission:
                 self.n.tel['mode'] = m.name
             if changed:
                 self.log.info(f'Flight mode (as MAVSDK reports it): {m.name}')
-            if self.n.state in ('TAKEOFF', 'SEARCH', 'CENTER', 'SCAN') and m in MANUAL_MODES:
+            if self.n.state in ('TAKEOFF', 'SEARCH', 'CENTER', 'SCAN', 'RETURN', 'LAND') \
+                    and m in MANUAL_MODES:
                 self.manual = True
 
     async def _battery(self):
@@ -334,7 +386,12 @@ class Mission:
             await asyncio.sleep(0.5)
             if not self.link_dead and any(t.done() for t in self.streams):
                 self.link_dead = True
-                self.log.error('SAFETY: MAVSDK telemetry streams ended (mavsdk_server died?)')
+                proc = getattr(self.drone, '_server_process', None)
+                rc = proc.poll() if proc is not None else 'n/a'
+                errs = [repr(t.exception()) for t in self.streams
+                        if t.done() and not t.cancelled() and t.exception()][:1]
+                self.log.error(f'SAFETY: MAVSDK telemetry streams ended (mavsdk_server exit code {rc}; '
+                               f'{errs[0] if errs else "no exception"})')
             if self.n.state not in ('TAKEOFF', 'SEARCH', 'CENTER', 'SCAN'):
                 continue
             t = self.tel()
@@ -351,14 +408,17 @@ class Mission:
                 reason = 'GPS / EKF position not OK'
             elif t['lat'] is not None:
                 with self.n.lock:
-                    poly = list(self.n.boundary)
+                    poly = list(self.n.fence)
                 if poly and not inside_polygon(t['lat'], t['lon'], poly, self.p['fence_margin']):
                     reason = 'outside boundary'
             if reason and self.rtl_reason is None:
                 self.rtl_reason = reason
                 self.log.error(f'SAFETY: {reason} -> RTL')
 
-    def must_stop(self):
+    def must_stop(self, ignore_rtl=False):
+        """ignore_rtl=True is used while already returning/landing: only pilot or link loss stop it."""
+        if ignore_rtl:
+            return self.manual or self.link_dead
         return self.rtl_reason is not None or self.manual or self.link_dead
 
     def check_link(self):
@@ -366,16 +426,17 @@ class Mission:
             raise RuntimeError('MAVSDK link lost')
 
     # ---------- primitive moves
-    async def goto(self, lat, lon, rel_alt, accept=None, timeout=None, stop_on_sighting=False):
+    async def goto(self, lat, lon, rel_alt, accept=None, timeout=None, stop_on_sighting=False,
+                   exclude=(), ignore_rtl=False):
         """Send a GUIDED goto and wait until reached. Returns 'reached'|'sighting'|'timeout'|'stop'."""
         accept = accept or self.p['accept_radius']
         timeout = timeout or self.p['wp_timeout']
         await self.drone.action.goto_location(lat, lon, self.home_amsl + rel_alt, float('nan'))
         t0 = time.monotonic()
         while time.monotonic() - t0 < timeout:
-            if self.must_stop():
+            if self.must_stop(ignore_rtl):
                 return 'stop'
-            if stop_on_sighting and self.n.target_estimate(1.0, self.p['sighting_min']):
+            if stop_on_sighting and self.n.target_estimate(1.0, self.p['sighting_min'], exclude):
                 return 'sighting'
             if self.n.qr is not None and stop_on_sighting:
                 return 'sighting'
@@ -402,6 +463,35 @@ class Mission:
             self._position, self._heading, self._armed, self._in_air,
             self._mode, self._battery, self._health)]
         asyncio.ensure_future(self.safety_monitor())
+        asyncio.ensure_future(self.fence_sync())
+
+    async def fence_sync(self):
+        """Keep ArduPilot's own polygon fence equal to our flight boundary (backstop if this node dies)."""
+        while True:
+            await asyncio.sleep(1.0)
+            if self.n.fence_dirty and self.home is not None and not self.link_dead:
+                self.n.fence_dirty = False
+                await self.upload_fence()
+
+    async def upload_fence(self):
+        with self.n.lock:
+            poly = list(self.n.fence)
+        if len(poly) < 3:
+            return
+        if not inside_polygon(self.home[0], self.home[1], poly):
+            self.log.error('Launch point is OUTSIDE the fence polygon — NOT uploading it to ArduPilot '
+                           '(it would refuse to arm). Set fence_boundary to the full flight boundary.')
+            return
+        try:
+            await self.drone.geofence.upload_geofence(GeofenceData(
+                [Polygon([Point(a, b) for a, b in poly], FenceType.INCLUSION)], []))
+            ft = await self.drone.param.get_param_int('FENCE_TYPE')
+            if not ft & 4:                                   # bit 2 = polygon fence
+                await self.drone.param.set_param_int('FENCE_TYPE', ft | 4)
+            self.log.info(f'Geofence polygon ({len(poly)} corners) uploaded to ArduPilot, '
+                          f'FENCE_TYPE={ft | 4}')
+        except Exception as e:                              # noqa: BLE001
+            self.log.warn(f'Could not upload geofence to ArduPilot: {e}')
 
     async def wait_ready(self):
         self.n.set_state('WAIT_READY', 'waiting for GPS + home + waypoints')
@@ -415,6 +505,9 @@ class Mission:
             await asyncio.sleep(0.5)
         t = self.tel()
         self.home_amsl = t['abs_alt'] - t['rel_alt']   # ground level at start-up = home
+        self.home = (t['lat'], t['lon'])
+        if self.p['speed'] > 0:                          # param writes on the ground, never mid-air
+            await self.set_cruise_speed(self.p['speed'])
         self.log.info(f'Ready. Home AMSL = {self.home_amsl:.1f} m')
 
     async def wait_start(self):
@@ -443,15 +536,16 @@ class Mission:
     async def takeoff(self):
         self.n.set_state('TAKEOFF')
         await self.drone.action.set_takeoff_altitude(self.p['search_alt'])
-        if self.p['speed'] > 0:
-            await self.set_cruise_speed(self.p['speed'])
-        for attempt in range(3):
+        # pre-arm checks can fail for a few seconds right after boot (e.g. 'Accels inconsistent'
+        # while the IMUs settle) -> keep trying for ~15 s before giving up
+        for attempt in range(10):
             try:
                 await self.drone.action.arm()
                 break
             except ActionError as e:
-                self.log.warn(f'Arm failed ({e}), retry {attempt + 1}/3')
-                await asyncio.sleep(1.0)
+                self.log.warn(f'Arm failed ({e}), retry {attempt + 1}/10')
+                self.check_link()
+                await asyncio.sleep(1.5)
         else:
             raise RuntimeError('Could not arm — check pre-arm messages in MAVProxy')
         await self.drone.action.takeoff()
@@ -465,29 +559,26 @@ class Mission:
             await asyncio.sleep(0.2)
         return True
 
-    async def search(self):
-        """Fly the lawnmower; return target (lat, lon) once seen, or None."""
-        with self.n.lock:
-            wps = list(self.n.waypoints)
-        t = self.tel()
-        # start from whichever end of the pattern is closer
-        if dist_m(t['lat'], t['lon'], *wps[-1]) < dist_m(t['lat'], t['lon'], *wps[0]):
-            wps.reverse()
-        for i, (lat, lon) in enumerate(wps):
+    async def search(self, wps, start, misses):
+        """Fly the lawnmower from waypoint index `start`. Returns (target, index): target is
+        (lat, lon, err, kind) or None when the pattern finished / we must stop. Places in
+        `misses` were already checked and are ignored."""
+        for i in range(start, len(wps)):
+            lat, lon = wps[i]
             self.n.wp_idx = i + 1
             self.n.set_state('SEARCH', f'waypoint {i + 1}/{len(wps)}')
-            res = await self.goto(lat, lon, self.p['search_alt'], stop_on_sighting=True)
+            res = await self.goto(lat, lon, self.p['search_alt'], stop_on_sighting=True, exclude=misses)
             if res == 'stop':
-                return None
+                return None, i
             if res == 'sighting':
-                est = self.n.target_estimate(1.5, 1)
+                est = self.n.target_estimate(1.5, 1, exclude=misses)
                 if est or self.n.qr:
-                    self.log.info('Target sighted during search')
-                    return est
+                    self.log.info(f'Target sighted during search ({est[3] if est else "QR decoded"})')
+                    return est, i
             if res == 'timeout':
                 self.log.warn(f'Waypoint {i + 1} timed out, skipping')
         self.log.warn('Search pattern finished, target not found')
-        return None
+        return None, len(wps)
 
     async def center_over(self, est, alt):
         """Iteratively move above the target estimate until it is near image centre."""
@@ -502,12 +593,14 @@ class Mission:
             if new is None:
                 self.log.warn('Target lost while centering — holding at last estimate')
                 continue
-            lat, lon, err = new
+            lat, lon, err = new[0], new[1], new[2]
             if err < self.p['center_tol']:
                 return lat, lon
         return lat, lon
 
     async def scan(self, est):
+        """Descend over the target and wait for the code. Returns the digits, or None if nothing
+        code-like (QR / ArUco) is seen there for scan_give_up_s -> caller marks it as a miss."""
         lat, lon = await self.center_over(est, self.p['search_alt'])
         for alt in (self.p['scan_alt'], self.p['scan_alt_low']):
             if self.n.qr or self.must_stop():
@@ -515,31 +608,84 @@ class Mission:
             self.n.set_state('SCAN', f'descending to {alt:.1f} m')
             await self.goto(lat, lon, alt, accept=0.5, timeout=12.0)
             lat, lon = await self.center_over((lat, lon), alt)
-            t0 = time.monotonic()
+            t0 = last_code = time.monotonic()
             while time.monotonic() - t0 < self.p['scan_timeout'] and not self.n.qr:
                 if self.must_stop():
                     break
                 new = self.n.target_estimate(1.0, 1)
+                if new and new[3] != 'sheet':
+                    last_code = time.monotonic()
+                if time.monotonic() - last_code > self.p['scan_give_up']:
+                    self.log.warn(f'No QR/ArUco visible for {self.p["scan_give_up"]:.0f} s at '
+                                  f'{alt:.1f} m — not the cache')
+                    return None
                 if new and new[2] > self.p['center_tol'] * 2:   # drifted off -> re-centre
                     lat, lon = new[0], new[1]
                     await self.drone.action.goto_location(lat, lon, self.home_amsl + alt, float('nan'))
                 await asyncio.sleep(0.3)
         return self.n.qr
 
-    async def return_home(self, why):
-        self.n.set_state('RETURN', why)
-        try:
-            await self.drone.action.return_to_launch()
-        except ActionError as e:
-            self.log.error(f'RTL command failed: {e} — sending LAND')
-            await self.drone.action.land()
+    async def wait_landed(self):
         while True:
             t = self.tel()
             if not t['in_air'] and not t['armed']:
-                break
+                return
             self.check_link()
             await asyncio.sleep(0.5)
-        self.n.set_state('DONE', f'landed. QR = {self.n.qr}  time = {self.n.elapsed():.0f}s')
+
+    async def precision_land(self):
+        """Fly home at approach height, centre over the pad marker step by step, then LAND.
+        Falls back to a plain LAND at the GPS home if the pad is never seen."""
+        hlat, hlon = self.home
+        steps = list(self.p['land_steps'])
+        approach = max(steps[0], self.p['search_alt'])
+        if await self.goto(hlat, hlon, approach, accept=1.0, timeout=90.0, ignore_rtl=True) == 'stop':
+            return
+        lat, lon = hlat, hlon
+        seen = False
+        for alt in [approach] + steps:
+            for k in range(5):
+                if self.must_stop(ignore_rtl=True):
+                    return
+                self.n.set_state('LAND', f'centring on pad @ {alt:.1f} m (try {k + 1})')
+                await self.goto(lat, lon, alt, accept=0.3, timeout=8.0, ignore_rtl=True)
+                await asyncio.sleep(0.6)
+                est = self.n.pad_estimate(1.0)
+                if est is None:
+                    continue
+                seen = True
+                lat, lon, err = est
+                if err < self.p['center_tol']:
+                    break
+            if not seen:
+                self.log.warn('Landing pad marker not seen — landing at GPS home')
+                break
+        if seen:
+            self.log.info(f'Pad centred: {dist_m(hlat, hlon, lat, lon):.2f} m from GPS home — landing')
+        self.n.set_state('LAND', 'final descent' + ('' if seen else ' (GPS only)'))
+        await self.drone.action.land()
+
+    async def return_home(self, why):
+        self.n.set_state('RETURN', why)
+        try:
+            if self.p['precision_land'] and self.home is not None:
+                await self.precision_land()
+            else:
+                await self.drone.action.return_to_launch()
+        except ActionError as e:
+            self.log.error(f'Return/land command failed: {e} — sending RTL')
+            try:
+                await self.drone.action.return_to_launch()
+            except ActionError:
+                await self.drone.action.land()
+        if self.manual:
+            self.n.set_state('MANUAL', 'pilot took over during return — automation stopped')
+            return
+        await self.wait_landed()
+        t = self.tel()
+        off = dist_m(t['lat'], t['lon'], *self.home) if self.home else float('nan')
+        self.n.set_state('DONE', f'landed {off:.2f} m from home. QR = {self.n.qr}  '
+                                 f'time = {self.n.elapsed():.0f}s')
 
     async def run(self):
         await self.connect()
@@ -547,23 +693,36 @@ class Mission:
         await self.wait_start()
         if not await self.takeoff():
             return await self.return_home(self.rtl_reason or 'takeoff aborted')
-        target = await self.search()
-        if target and not self.must_stop():
-            await self.scan(target)
-        elif self.n.qr is None and not self.must_stop():
-            # last resort: second pass of the pattern
-            self.log.warn('Second search pass')
-            target = await self.search()
-            if target and not self.must_stop():
-                await self.scan(target)
+        with self.n.lock:
+            wps = list(self.n.waypoints)
+        t = self.tel()
+        # start from whichever end of the pattern is closer
+        if dist_m(t['lat'], t['lon'], *wps[-1]) < dist_m(t['lat'], t['lon'], *wps[0]):
+            wps.reverse()
+        misses, start, passes = [], 0, 0
+        while self.n.qr is None and not self.must_stop():
+            target, idx = await self.search(wps, start, misses)
+            if self.n.qr or self.must_stop():
+                break
+            if target is None:
+                passes += 1
+                if passes >= 2:
+                    break
+                self.log.warn('Second search pass')
+                start = 0
+                continue
+            if await self.scan(target) or self.must_stop():
+                break
+            misses.append((target[0], target[1]))
+            self.log.warn(f'No code at that {target[3]} sighting — resuming search at waypoint '
+                          f'{idx + 1} ({len(misses)} spot(s) ignored)')
+            await self.goto(*self._here(), self.p['search_alt'], accept=3.0, timeout=15.0)
+            start = idx
         if self.manual:
             self.n.set_state('MANUAL', 'pilot took over — automation stopped')
             return
         self.check_link()
         why = f'QR={self.n.qr}' if self.n.qr else (self.rtl_reason or 'QR not found')
-        await self.drone.action.goto_location(*self._here(), self.home_amsl + self.p['search_alt'],
-                                              float('nan'))   # climb before RTL
-        await asyncio.sleep(2.0)
         await self.return_home(why)
 
     def _here(self):
@@ -608,10 +767,10 @@ async def emergency_rtl(node, mission, reason):
                     if cs.is_connected:
                         return
             await asyncio.wait_for(connected(), 15)
-            if not await _first(drone.telemetry.in_air(), 5):
+            if not await _first(drone.telemetry.in_air(), 15):
                 node.set_state('DONE', f'{reason} — vehicle on the ground, nothing to do')
                 return
-            mode = await _first(drone.telemetry.flight_mode(), 5)
+            mode = await _first(drone.telemetry.flight_mode(), 15)
             if mode in MANUAL_MODES:
                 node.set_state('MANUAL', f'{reason} — pilot has control ({mode.name}), no RTL sent')
                 return
@@ -641,6 +800,9 @@ async def run_supervised(node):
 
 
 def main():
+    # show mavsdk_server's own log (MAVSDK pipes it into this Python logger)
+    logging.basicConfig(level=logging.WARNING, format='[mavsdk_server] %(levelname)s %(message)s')
+    logging.getLogger('mavsdk_server').setLevel(logging.INFO)
     rclpy.init()
     node = MissionNode()
     ex = SingleThreadedExecutor()

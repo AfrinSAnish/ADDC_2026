@@ -12,6 +12,7 @@ Args (all optional — leave out to use mission_params.yaml):
   search_alt:=7.0         lawnmower altitude in m (planner AND mission)
   scan_alt:=2.5           QR scan altitude in m
   cruise_speed:=5.0       horizontal speed in m/s (applied to ArduPilot WP_SPD, or WPNAV_SPEED on older firmware)
+  world:=qr_search_world.sdf   or qr_search_world_qr_only.sdf (rulebook cache: QR only + a decoy sheet)
 
 Example experiment, no code edits:
   ros2 launch bringup sim_bringup.launch.py headless:=true search_alt:=5.0 cruise_speed:=8.0
@@ -25,7 +26,7 @@ from launch.actions import (DeclareLaunchArgument, IncludeLaunchDescription, Exe
                             TimerAction, AppendEnvironmentVariable, OpaqueFunction)
 from launch.conditions import IfCondition
 from launch.launch_description_sources import PythonLaunchDescriptionSource
-from launch.substitutions import LaunchConfiguration, PythonExpression
+from launch.substitutions import LaunchConfiguration, PythonExpression, PathJoinSubstitution
 from launch_ros.actions import Node
 
 # launch args that override mission_params.yaml, if given
@@ -61,7 +62,7 @@ def generate_launch_description():
     web = get_package_share_directory('web_gcs')
     params = os.path.join(bringup, 'config', 'mission_params.yaml')
     bridge_cfg = os.path.join(bringup, 'config', 'bridge_config.yaml')
-    world = os.path.join(desc, 'worlds', 'qr_search_world.sdf')
+    world = PathJoinSubstitution([desc, 'worlds', LaunchConfiguration('world')])
 
     apg = os.environ.get('ARDUPILOT_GAZEBO_DIR', str(Path.home() / 'ardupilot_gazebo'))
     env = [
@@ -111,6 +112,7 @@ def generate_launch_description():
         DeclareLaunchArgument('web', default_value='true'),
         DeclareLaunchArgument('mission', default_value='true'),
         DeclareLaunchArgument('headless', default_value='false'),
+        DeclareLaunchArgument('world', default_value='qr_search_world.sdf'),
         DeclareLaunchArgument('search_alt', default_value=''),
         DeclareLaunchArgument('scan_alt', default_value=''),
         DeclareLaunchArgument('cruise_speed', default_value=''),
