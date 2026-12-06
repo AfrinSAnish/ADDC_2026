@@ -153,7 +153,8 @@ class MissionNode(Node):
         self.lock = threading.Lock()
         self.tel = {'lat': None, 'lon': None, 'abs_alt': None, 'rel_alt': 0.0, 'heading': 0.0,
                     'armed': False, 'in_air': False, 'mode': 'UNKNOWN', 'batt_pct': None,
-                    'batt_v': None, 'gps_ok': False, 'home_ok': False, 'last_pos_t': 0.0}
+                    'batt_v': None, 'gps_ok': False, 'home_ok': False, 'armable': False,
+                    'last_pos_t': 0.0}
         self.waypoints = []
         self.qr = None
         self.sightings = deque(maxlen=8)    # (t, lat, lon, kind, err)
@@ -298,7 +299,7 @@ class MissionNode(Node):
             'mode': t['mode'], 'armed': t['armed'], 'in_air': t['in_air'],
             'lat': t['lat'], 'lon': t['lon'], 'rel_alt': round(t['rel_alt'], 2),
             'heading': round(t['heading'], 1), 'batt_pct': t['batt_pct'], 'batt_v': t['batt_v'],
-            'gps_ok': t['gps_ok'], 'elapsed': round(el, 1),
+            'gps_ok': t['gps_ok'], 'armable': t['armable'], 'elapsed': round(el, 1),
             'remaining': round(self.p['time_limit'] - el, 1) if self.t_start else None,
             'wp': self.wp_idx, 'n_wp': n_wp,
         }
@@ -322,11 +323,15 @@ class MissionNode(Node):
 
 # ---------------------------------------------------------------- MAVSDK side
 class Mission:
-    def __init__(self, node: MissionNode):
+    def __init__(self, node: MissionNode, port=50051):
         self.n = node
         self.p = node.p
         self.log = node.get_logger()
-        self.drone = System()
+        self.drone = System(port=port)
+        self.took_off = False           # takeoff command accepted -> treat as airborne
+        self.seen_guided = False        # we have had control (GUIDED) at least once
+        self.commanded_return = False   # WE started RTL/LAND (vs. an ArduPilot failsafe)
+        self.autopilot_failsafe = None  # mode name if ArduPilot switched to RTL/LAND by itself
         self.home_amsl = None
         self.rtl_reason = None          # set by safety monitor
         self.manual = False
@@ -364,7 +369,19 @@ class Mission:
                 self.n.tel['mode'] = m.name
             if changed:
                 self.log.info(f'Flight mode (as MAVSDK reports it): {m.name}')
-            if self.n.state in ('TAKEOFF', 'SEARCH', 'CENTER', 'SCAN', 'RETURN', 'LAND') \
+            if m == FlightMode.OFFBOARD:             # ArduPilot GUIDED as MAVSDK reports it
+                self.seen_guided = True
+            # STABILIZE is just the default ground mode before we arm; only a switch to a manual
+            # mode AFTER we had GUIDED is a pilot takeover
+            # ArduPilot's own failsafe (battery / fence / GCS link) switched to RTL or LAND:
+            # do NOT override it with our next goto — stop commanding and let it bring the drone home
+            if (self.seen_guided and not self.commanded_return and self.autopilot_failsafe is None
+                    and m in (FlightMode.RETURN_TO_LAUNCH, FlightMode.LAND)
+                    and self.n.state in ('TAKEOFF', 'SEARCH', 'CENTER', 'SCAN')):
+                self.autopilot_failsafe = m.name
+                self.log.error(f'ArduPilot switched to {m.name} by itself (failsafe) — '
+                               f'automation stops commanding')
+            if self.seen_guided and self.n.state in ('TAKEOFF', 'SEARCH', 'CENTER', 'SCAN', 'RETURN', 'LAND') \
                     and m in MANUAL_MODES:
                 self.manual = True
 
@@ -384,6 +401,7 @@ class Mission:
             with self.n.lock:
                 self.n.tel['gps_ok'] = h.is_global_position_ok
                 self.n.tel['home_ok'] = h.is_home_position_ok
+                self.n.tel['armable'] = h.is_armable
 
     def tel(self):
         with self.n.lock:
@@ -428,7 +446,8 @@ class Mission:
         """ignore_rtl=True is used while already returning/landing: only pilot or link loss stop it."""
         if ignore_rtl:
             return self.manual or self.link_dead
-        return self.rtl_reason is not None or self.manual or self.link_dead
+        return (self.rtl_reason is not None or self.manual or self.link_dead
+                or self.autopilot_failsafe is not None)
 
     def check_link(self):
         if self.link_dead:
@@ -476,6 +495,15 @@ class Mission:
         self.streams = [asyncio.ensure_future(coro()) for coro in (
             self._position, self._heading, self._armed, self._in_air,
             self._mode, self._battery, self._health)]
+        # mavsdk_server (3.17.2) creates its Action plugin lazily on the FIRST action call and can
+        # abort() (SIGABRT in LazyPlugin<Action>::maybe_plugin) if that happens while the link is
+        # flapping. Our first action call used to be set_takeoff_altitude at TAKEOFF -> crash at
+        # takeoff. Touch the plugin now, on the ground, so it already exists when we fly.
+        try:
+            alt = await asyncio.wait_for(self.drone.action.get_takeoff_altitude(), 15.0)
+            self.log.info(f'Action plugin ready (takeoff altitude currently {alt:.1f} m)')
+        except Exception as e:                              # noqa: BLE001
+            self.log.warn(f'Action plugin warm-up failed ({e!r}) — will retry on first use')
         asyncio.ensure_future(self.safety_monitor())
         asyncio.ensure_future(self.fence_sync())
 
@@ -510,13 +538,20 @@ class Mission:
             self.n.fence_dirty = True                        # fence_sync tries again in 1 s
 
     async def wait_ready(self):
-        self.n.set_state('WAIT_READY', 'waiting for GPS + home + waypoints')
+        self.n.set_state('WAIT_READY', 'waiting for GPS + home + waypoints + pre-arm checks')
+        last_note = ''
         while True:
             t = self.tel()
             with self.n.lock:
                 have_wps = len(self.n.waypoints) > 0
-            if t['gps_ok'] and t['abs_alt'] is not None and have_wps:
+            missing = [name for name, ok in (('GPS/EKF', t['gps_ok']), ('altitude', t['abs_alt'] is not None),
+                                             ('waypoints', have_wps), ('pre-arm checks', t['armable'])) if not ok]
+            if not missing:
                 break
+            note = 'waiting for ' + ', '.join(missing)
+            if note != last_note:
+                self.n.set_state('WAIT_READY', note)
+                last_note = note
             self.check_link()
             await asyncio.sleep(0.5)
         t = self.tel()
@@ -531,6 +566,9 @@ class Mission:
         while not (self.p['auto_start'] or self.n.start_evt.is_set()):
             self.check_link()
             await asyncio.sleep(0.2)
+        if self.n.t_start is not None:
+            self.log.warn('Resuming after a ground restart — START already given, mission clock keeps running')
+            return
         self.n.qr = None
         self.n.pub_qr_reset.publish(Empty())     # re-arm the QR detector for this run
         await asyncio.sleep(0.5)
@@ -565,6 +603,7 @@ class Mission:
         else:
             raise RuntimeError('Could not arm — check pre-arm messages in MAVProxy')
         await self.drone.action.takeoff()
+        self.took_off = True
         t0 = time.monotonic()
         while self.tel()['rel_alt'] < 0.9 * self.p['search_alt']:
             if self.must_stop():
@@ -701,6 +740,7 @@ class Mission:
         await self.drone.action.land()
 
     async def return_home(self, why):
+        self.commanded_return = True
         self.n.set_state('RETURN', why)
         try:
             if self.p['precision_land'] and self.home is not None:
@@ -758,6 +798,14 @@ class Mission:
             start = idx
         if self.manual:
             self.n.set_state('MANUAL', 'pilot took over — automation stopped')
+            return
+        if self.autopilot_failsafe:
+            self.n.set_state('FAILSAFE', f'ArduPilot {self.autopilot_failsafe} (its own failsafe) — '
+                                         f'not overriding. QR = {self.n.qr}')
+            await self.wait_landed()
+            t = self.tel()
+            self.n.set_state('DONE', f'ArduPilot failsafe {self.autopilot_failsafe}, landed. '
+                                     f'QR = {self.n.qr}  battery = {t["batt_pct"]}% {t["batt_v"]} V')
             return
         self.check_link()
         why = f'QR={self.n.qr}' if self.n.qr else (self.rtl_reason or 'QR not found')
@@ -826,15 +874,33 @@ async def emergency_rtl(node, mission, reason):
     log.fatal('EMERGENCY: could not send RTL — TAKE MANUAL CONTROL / RTL FROM THE GCS NOW')
 
 
-async def run_supervised(node):
-    mission = Mission(node)
-    try:
-        await mission.run()
-    except asyncio.CancelledError:
-        raise
-    except Exception as e:                       # noqa: BLE001
-        node.get_logger().fatal(f'Mission crashed: {e!r}')
-        await emergency_rtl(node, mission, f'mission crashed: {e}')
+async def run_supervised(node, max_ground_restarts=3):
+    log = node.get_logger()
+    for attempt in range(max_ground_restarts + 1):
+        mission = Mission(node, port=50051 + 2 * attempt)
+        try:
+            await mission.run()
+            return
+        except asyncio.CancelledError:
+            raise
+        except Exception as e:                   # noqa: BLE001
+            t = mission.tel()
+            on_ground = not mission.took_off and not t['in_air']
+            if on_ground and attempt < max_ground_restarts and not mission.manual:
+                log.error(f'Mission/link failed ON THE GROUND ({e!r}) — restarting the MAVSDK '
+                          f'connection ({attempt + 1}/{max_ground_restarts})')
+                node.set_state('RECONNECT', f'link failed on the ground — restart {attempt + 1}')
+                for task in mission.streams:
+                    task.cancel()
+                try:
+                    mission.drone._stop_mavsdk_server()
+                except Exception:                # noqa: BLE001
+                    pass
+                await asyncio.sleep(2.0)
+                continue
+            log.fatal(f'Mission crashed: {e!r}')
+            await emergency_rtl(node, mission, f'mission crashed: {e}')
+            return
 
 
 def main():
