@@ -119,7 +119,7 @@ topic('/drone/status', 'std_msgs/msg/String').subscribe(m => {
   $('armed').className = 'pill ' + (s.armed ? 'bad' : '');
   $('alt').textContent = s.rel_alt.toFixed(1) + ' m';
   $('hdg').textContent = s.heading + '°';
-  $('batt').textContent = s.batt_pct != null ? `${s.batt_pct}% ${s.batt_v}V` : '—';
+  $('batt').textContent = s.batt_v != null ? `${s.batt_pct != null ? s.batt_pct + '% ' : ''}${s.batt_v} V` : '—';
   $('gps').textContent = s.gps_ok ? 'OK' : 'NO FIX';
   $('lat').textContent = s.lat != null ? s.lat.toFixed(7) : '—';
   $('lon').textContent = s.lon != null ? s.lon.toFixed(7) : '—';

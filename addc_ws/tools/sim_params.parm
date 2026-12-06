@@ -29,6 +29,11 @@ FENCE_ACTION     1
 # Failsafes
 # sim: no GCS heartbeat requirement (set 1 on the real drone)
 FS_GCS_ENABLE    0
+# Battery monitor (the gazebo-iris defaults leave it OFF -> GCS showed no battery).
+# 4 = analog voltage+current. SIM_BATT_CAP_AH makes the simulated pack actually drain.
+BATT_MONITOR     4
+BATT_CAPACITY    3300
+SIM_BATT_CAP_AH  3.3
 # RTL when the (simulated 3S) pack sags below 10.5 V — without a threshold the action never fires
 BATT_LOW_VOLT    10.5
 BATT_FS_LOW_ACT  2

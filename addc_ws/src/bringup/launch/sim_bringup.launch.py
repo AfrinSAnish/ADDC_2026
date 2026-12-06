@@ -47,7 +47,7 @@ def _make_nodes(context, params, sim_time):
     if over:
         print(f'[sim_bringup] parameter overrides from command line: {over}')
     planner_params = [params, sim_time] + ([over] if over else [])
-    mission_params = [params] + ([over] if over else [])
+    mission_params = [params, sim_time] + ([over] if over else [])
     planner = Node(package='path_planner', executable='path_planner_node',
                    parameters=planner_params, output='screen')
     mission = TimerAction(period=5.0, actions=[

@@ -206,7 +206,10 @@ class MissionNode(Node):
                     self.fence_dirty = True
 
     def on_abort(self, _):
-        self.get_logger().warn('ABORT received from GCS')
+        if self.state in ('RETURN', 'LAND', 'DONE', 'EMERGENCY'):
+            self.get_logger().warn(f'ABORT received — already {self.state}, nothing more to do')
+        else:
+            self.get_logger().warn('ABORT received from GCS')
         self.abort_evt.set()
 
     def offset_to_latlon(self, x, y):
@@ -275,8 +278,14 @@ class MissionNode(Node):
         self.pub_state.publish(String(data=s))
         self.get_logger().info(f'STATE -> {s} {note}')
 
+    def now(self):
+        """Mission clock: ROS time. In the sim (use_sim_time) this is Gazebo time, so the
+        5-minute limit means 5 simulated minutes even when the laptop runs the sim slower
+        than real time. On the real drone it is wall-clock time."""
+        return self.get_clock().now().nanoseconds * 1e-9
+
     def elapsed(self):
-        return 0.0 if self.t_start is None else time.monotonic() - self.t_start
+        return 0.0 if self.t_start is None else self.now() - self.t_start
 
     def publish_status(self):
         with self.lock:
@@ -428,10 +437,15 @@ class Mission:
     # ---------- primitive moves
     async def goto(self, lat, lon, rel_alt, accept=None, timeout=None, stop_on_sighting=False,
                    exclude=(), ignore_rtl=False):
-        """Send a GUIDED goto and wait until reached. Returns 'reached'|'sighting'|'timeout'|'stop'."""
+        """Send a GUIDED goto and wait until reached.
+        Returns 'reached'|'sighting'|'timeout'|'stop'|'rejected' (ArduPilot refused, e.g. fence)."""
         accept = accept or self.p['accept_radius']
         timeout = timeout or self.p['wp_timeout']
-        await self.drone.action.goto_location(lat, lon, self.home_amsl + rel_alt, float('nan'))
+        try:
+            await self.drone.action.goto_location(lat, lon, self.home_amsl + rel_alt, float('nan'))
+        except ActionError as e:
+            self.log.warn(f'ArduPilot rejected goto ({lat:.7f}, {lon:.7f}, {rel_alt:.1f} m): {e}')
+            return 'rejected'
         t0 = time.monotonic()
         while time.monotonic() - t0 < timeout:
             if self.must_stop(ignore_rtl):
@@ -482,16 +496,18 @@ class Mission:
             self.log.error('Launch point is OUTSIDE the fence polygon — NOT uploading it to ArduPilot '
                            '(it would refuse to arm). Set fence_boundary to the full flight boundary.')
             return
+        self.log.info(f'Uploading geofence polygon ({len(poly)} corners) to ArduPilot ...')
         try:
-            await self.drone.geofence.upload_geofence(GeofenceData(
-                [Polygon([Point(a, b) for a, b in poly], FenceType.INCLUSION)], []))
-            ft = await self.drone.param.get_param_int('FENCE_TYPE')
+            await asyncio.wait_for(self.drone.geofence.upload_geofence(GeofenceData(
+                [Polygon([Point(a, b) for a, b in poly], FenceType.INCLUSION)], [])), 20.0)
+            ft = await asyncio.wait_for(self.drone.param.get_param_int('FENCE_TYPE'), 10.0)
             if not ft & 4:                                   # bit 2 = polygon fence
-                await self.drone.param.set_param_int('FENCE_TYPE', ft | 4)
+                await asyncio.wait_for(self.drone.param.set_param_int('FENCE_TYPE', ft | 4), 10.0)
             self.log.info(f'Geofence polygon ({len(poly)} corners) uploaded to ArduPilot, '
                           f'FENCE_TYPE={ft | 4}')
         except Exception as e:                              # noqa: BLE001
-            self.log.warn(f'Could not upload geofence to ArduPilot: {e}')
+            self.log.warn(f'Could not upload geofence to ArduPilot ({e!r}) — retrying')
+            self.n.fence_dirty = True                        # fence_sync tries again in 1 s
 
     async def wait_ready(self):
         self.n.set_state('WAIT_READY', 'waiting for GPS + home + waypoints')
@@ -518,7 +534,7 @@ class Mission:
         self.n.qr = None
         self.n.pub_qr_reset.publish(Empty())     # re-arm the QR detector for this run
         await asyncio.sleep(0.5)
-        self.n.t_start = time.monotonic()
+        self.n.t_start = self.n.now()
 
     async def set_cruise_speed(self, mps):
         """Apply cruise_speed. ArduPilot 4.7+/master calls it WP_SPD (m/s); older firmware
@@ -565,6 +581,12 @@ class Mission:
         `misses` were already checked and are ignored."""
         for i in range(start, len(wps)):
             lat, lon = wps[i]
+            with self.n.lock:
+                fence = list(self.n.fence)
+            if fence and not inside_polygon(lat, lon, fence):
+                self.log.warn(f'Waypoint {i + 1} is outside the flight boundary — skipped '
+                              f'(planner and mission boundaries differ? re-send the boundary)')
+                continue
             self.n.wp_idx = i + 1
             self.n.set_state('SEARCH', f'waypoint {i + 1}/{len(wps)}')
             res = await self.goto(lat, lon, self.p['search_alt'], stop_on_sighting=True, exclude=misses)
@@ -575,8 +597,8 @@ class Mission:
                 if est or self.n.qr:
                     self.log.info(f'Target sighted during search ({est[3] if est else "QR decoded"})')
                     return est, i
-            if res == 'timeout':
-                self.log.warn(f'Waypoint {i + 1} timed out, skipping')
+            if res in ('timeout', 'rejected'):
+                self.log.warn(f'Waypoint {i + 1} {res}, skipping')
         self.log.warn('Search pattern finished, target not found')
         return None, len(wps)
 
@@ -589,7 +611,7 @@ class Mission:
             self.n.set_state('CENTER', f'iter {k + 1} @ {alt:.1f} m')
             await self.goto(lat, lon, alt, accept=0.4, timeout=10.0)
             await asyncio.sleep(0.8)                  # let detections settle
-            new = self.n.target_estimate(1.0, 1)
+            new = self.n.target_estimate(2.0, 1)
             if new is None:
                 self.log.warn('Target lost while centering — holding at last estimate')
                 continue
@@ -602,6 +624,19 @@ class Mission:
         """Descend over the target and wait for the code. Returns the digits, or None if nothing
         code-like (QR / ArUco) is seen there for scan_give_up_s -> caller marks it as a miss."""
         lat, lon = await self.center_over(est, self.p['search_alt'])
+        # intermediate height: ~2x the ground in view of scan_alt, so a few metres of position
+        # error from a far-off sighting cannot make us miss the real cache on the way down
+        mid = (self.p['search_alt'] + self.p['scan_alt']) / 2.0
+        if not self.n.qr and not self.must_stop() and mid - self.p['scan_alt'] > 1.0:
+            self.n.set_state('SCAN', f'descending to {mid:.1f} m (re-acquire)')
+            await self.goto(lat, lon, mid, accept=0.5, timeout=12.0)
+            await asyncio.sleep(1.0)
+            if self.n.target_estimate(2.0, 1) is None:
+                await asyncio.sleep(self.p['scan_give_up'])
+                if self.n.target_estimate(2.0, 1) is None and not self.n.qr:
+                    self.log.warn(f'Nothing visible at {mid:.1f} m — not the cache')
+                    return None
+            lat, lon = await self.center_over((lat, lon), mid)
         for alt in (self.p['scan_alt'], self.p['scan_alt_low']):
             if self.n.qr or self.must_stop():
                 break
@@ -685,7 +720,8 @@ class Mission:
         t = self.tel()
         off = dist_m(t['lat'], t['lon'], *self.home) if self.home else float('nan')
         self.n.set_state('DONE', f'landed {off:.2f} m from home. QR = {self.n.qr}  '
-                                 f'time = {self.n.elapsed():.0f}s')
+                                 f'time = {self.n.elapsed():.0f}s  battery = {t["batt_pct"]}% '
+                                 f'{t["batt_v"]} V')
 
     async def run(self):
         await self.connect()
@@ -709,6 +745,8 @@ class Mission:
                 if passes >= 2:
                     break
                 self.log.warn('Second search pass')
+                with self.n.lock:
+                    wps = list(self.n.waypoints)
                 start = 0
                 continue
             if await self.scan(target) or self.must_stop():
@@ -802,7 +840,8 @@ async def run_supervised(node):
 def main():
     # show mavsdk_server's own log (MAVSDK pipes it into this Python logger)
     logging.basicConfig(level=logging.WARNING, format='[mavsdk_server] %(levelname)s %(message)s')
-    logging.getLogger('mavsdk_server').setLevel(logging.INFO)
+    # WARNING+: hides the 'heartbeats timed out' INFO spam a slow sim produces
+    logging.getLogger('mavsdk_server').setLevel(logging.WARNING)
     rclpy.init()
     node = MissionNode()
     ex = SingleThreadedExecutor()
