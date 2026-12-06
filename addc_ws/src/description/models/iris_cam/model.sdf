@@ -2,6 +2,9 @@
 <!--
   ArduPilot iris (from ardupilot_gazebo, includes the ArduPilotPlugin / JSON FDM on port 9002)
   + a DOWNWARD-facing camera publishing on gz topic /drone/camera.
+  Camera = our real Logitech C270: 1280x720, 48.5 deg (sim renders 15 Hz) horizontal FOV.
+  Ballast link brings the total mass to 2.0 kg (our drone's target weight):
+  iris 1.750 kg + camera 0.035 kg + ballast 0.215 kg.
 
   merge="true" pulls the iris contents into this model, so the plugin's scoped names stay valid.
   Camera geometry: rotated +90 deg pitch -> optical axis points down;
@@ -17,7 +20,7 @@
     <link name="down_cam_link">
       <pose>0 0 -0.05 0 1.5708 0</pose>
       <inertial>
-        <mass>0.01</mass>
+        <mass>0.035</mass>
         <inertia><ixx>1e-6</ixx><iyy>1e-6</iyy><izz>1e-6</izz></inertia>
       </inertial>
       <visual name="cam_visual">
@@ -26,14 +29,14 @@
       </visual>
       <sensor name="down_camera" type="camera">
         <always_on>1</always_on>
-        <update_rate>20</update_rate>
+        <update_rate>15</update_rate>   <!-- real C270 = 30 Hz; 15 = qr_detector max_rate_hz, keeps the sim near real time -->
         <visualize>true</visualize>
         <topic>/drone/camera</topic>
         <camera>
-          <horizontal_fov>1.3963</horizontal_fov>   <!-- 80 deg -->
+          <horizontal_fov>0.8465</horizontal_fov>   <!-- 48.5 deg, Logitech C270 -->
           <image>
             <width>1280</width>
-            <height>960</height>
+            <height>720</height>
             <format>R8G8B8</format>
           </image>
           <clip><near>0.05</near><far>100</far></clip>
@@ -45,6 +48,19 @@
         </camera>
       </sensor>
     </link>
+
+    <!-- ballast: battery/payload mass so the sim drone weighs 2.0 kg like ours -->
+    <link name="ballast_link">
+      <pose>0 0 -0.03 0 0 0</pose>
+      <inertial>
+        <mass>0.215</mass>
+        <inertia><ixx>2e-4</ixx><iyy>4e-4</iyy><izz>4e-4</izz></inertia>
+      </inertial>
+    </link>
+    <joint name="ballast_joint" type="fixed">
+      <parent>iris_with_standoffs::base_link</parent>
+      <child>ballast_link</child>
+    </joint>
 
     <joint name="down_cam_joint" type="fixed">
       <parent>iris_with_standoffs::base_link</parent>
