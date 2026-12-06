@@ -586,6 +586,9 @@ async def emergency_rtl(node, mission, reason):
         log.warn('pilot has control — not sending emergency RTL')
         return
     node.set_state('EMERGENCY', f'{reason} — reconnecting to send RTL')
+    # quiet the old telemetry tasks (else they spam 'Task exception was never retrieved')
+    for t in mission.streams:
+        t.cancel()
     # the old server may still hold UDP 14540; stop it so the new one can bind
     try:
         mission.drone._stop_mavsdk_server()

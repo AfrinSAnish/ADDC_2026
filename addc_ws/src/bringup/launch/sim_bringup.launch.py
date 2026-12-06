@@ -96,6 +96,13 @@ def generate_launch_description():
         cmd=['python3', '-m', 'http.server', '8000', '--directory', os.path.join(web, 'www')],
         condition=IfCondition(web_on), output='log')
 
+    # gz sim 8 + GUI starts PAUSED despite -r (world comes from the GUI). Unpause after load.
+    unpause = TimerAction(period=12.0, actions=[ExecuteProcess(
+        cmd=['gz', 'service', '-s', '/world/qr_search/control',
+             '--reqtype', 'gz.msgs.WorldControl', '--reptype', 'gz.msgs.Boolean',
+             '--timeout', '5000', '--req', 'pause: false'],
+        output='log')], condition=IfCondition(gz_on))
+
     perception = Node(package='perception', executable='qr_detector_node',
                       parameters=[params, sim_time], output='screen')
 
@@ -107,6 +114,6 @@ def generate_launch_description():
         DeclareLaunchArgument('search_alt', default_value=''),
         DeclareLaunchArgument('scan_alt', default_value=''),
         DeclareLaunchArgument('cruise_speed', default_value=''),
-        *env, gz, bridge, rosbridge, video, static_site, perception,
+        *env, gz, unpause, bridge, rosbridge, video, static_site, perception,
         OpaqueFunction(function=_make_nodes, args=[params, sim_time]),
     ])

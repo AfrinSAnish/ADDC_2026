@@ -92,7 +92,9 @@ const host = location.hostname || 'localhost';
 const $ = id => document.getElementById(id);
 const log = m => { const l = $('log'); l.textContent = new Date().toLocaleTimeString() + '  ' + m + '\n' + l.textContent; };
 
-$('video').src = `http://${host}:8080/stream?topic=/drone/debug_image&type=mjpeg&quality=60`;
+// MJPEG never finishes loading; attach it after 'load' so the tab spinner stops
+const startVideo = () => setTimeout(() => $('video').src = `http://${host}:8080/stream?topic=/drone/debug_image&type=mjpeg&quality=60`, 0);
+if (document.readyState === 'complete') startVideo(); else window.addEventListener('load', startVideo);
 $('video').onerror = () => setTimeout(() => $('video').src = $('video').src.split('&t=')[0] + '&t=' + Date.now(), 2000);
 
 const ros = new ROSLIB.Ros({ url: `ws://${host}:9090` });
