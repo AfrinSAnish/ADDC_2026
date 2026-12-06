@@ -11,7 +11,7 @@ Args (all optional — leave out to use mission_params.yaml):
   headless:=true|false    Gazebo server only (no GUI, faster on weak laptops)
   search_alt:=7.0         lawnmower altitude in m (planner AND mission)
   scan_alt:=2.5           QR scan altitude in m
-  cruise_speed:=5.0       horizontal speed in m/s (applied to ArduPilot WPNAV_SPEED)
+  cruise_speed:=5.0       horizontal speed in m/s (applied to ArduPilot WP_SPD, or WPNAV_SPEED on older firmware)
 
 Example experiment, no code edits:
   ros2 launch bringup sim_bringup.launch.py headless:=true search_alt:=5.0 cruise_speed:=8.0

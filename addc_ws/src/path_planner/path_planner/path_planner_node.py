@@ -132,6 +132,7 @@ class PathPlanner(Node):
         self.lane_spacing = float(d('lane_spacing', 0.0).value)   # 0 = auto from camera
         self.margin = float(d('boundary_margin_m', 3.0).value)
         self.max_seg = float(d('max_segment_m', 0.0).value)        # 0 = no subdivision
+        self.speed = float(d('cruise_speed', 5.0).value)           # only for the time estimate
 
         latched = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL,
                              reliability=ReliabilityPolicy.RELIABLE)
@@ -187,7 +188,7 @@ class PathPlanner(Node):
         self.pub.publish(msg)
         self.get_logger().info(
             f'Planned {len(path)} waypoints, lane spacing {spacing:.1f} m, '
-            f'path length {total:.0f} m (~{total / 5.0:.0f} s at 5 m/s)')
+            f'path length {total:.0f} m (~{total / max(self.speed, 0.1):.0f} s at {self.speed:.1f} m/s)')
 
 
 def main():

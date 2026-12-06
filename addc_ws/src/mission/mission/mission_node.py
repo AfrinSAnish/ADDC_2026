@@ -46,8 +46,11 @@ from mavsdk.action import ActionError
 from mavsdk.telemetry import FlightMode
 
 R_EARTH = 6378137.0
+# MAVSDK reports ArduPilot modes with PX4 names: STABILIZE->STABILIZED, ALT_HOLD->ALTCTL,
+# POSHOLD->POSCTL, LOITER->HOLD. HOLD must be here or a pilot switching to LOITER is not
+# detected and the node keeps sending GUIDED gotos.
 MANUAL_MODES = {FlightMode.MANUAL, FlightMode.STABILIZED, FlightMode.ALTCTL,
-                FlightMode.POSCTL, FlightMode.ACRO, FlightMode.RATTITUDE}
+                FlightMode.POSCTL, FlightMode.ACRO, FlightMode.RATTITUDE, FlightMode.HOLD}
 
 
 # ---------------------------------------------------------------- geo helpers
@@ -291,17 +294,20 @@ class Mission:
     async def _mode(self):
         async for m in self.drone.telemetry.flight_mode():
             with self.n.lock:
+                changed = self.n.tel['mode'] != m.name
                 self.n.tel['mode'] = m.name
+            if changed:
+                self.log.info(f'Flight mode (as MAVSDK reports it): {m.name}')
             if self.n.state in ('TAKEOFF', 'SEARCH', 'CENTER', 'SCAN') and m in MANUAL_MODES:
                 self.manual = True
 
     async def _battery(self):
         async for b in self.drone.telemetry.battery():
             pct = b.remaining_percent
-            if pct is None or math.isnan(pct) or pct < 0:    # unknown (SITL has no battery monitor)
+            # MAVSDK >= 2 reports 0..100. (Do NOT rescale values <= 1: that turned a real
+            # 0.8 % into 80 % and hid a dead battery from the safety monitor.)
+            if pct is None or math.isnan(pct) or pct < 0:    # unknown / no battery monitor
                 pct = None
-            elif pct <= 1.0:                                  # older MAVSDK reports 0..1
-                pct *= 100.0
             with self.n.lock:
                 self.n.tel['batt_pct'] = None if pct is None else round(pct, 1)
                 self.n.tel['batt_v'] = round(b.voltage_v, 2)
@@ -406,16 +412,24 @@ class Mission:
         await asyncio.sleep(0.5)
         self.n.t_start = time.monotonic()
 
+    async def set_cruise_speed(self, mps):
+        """Apply cruise_speed. ArduPilot 4.7+/master calls it WP_SPD (m/s); older firmware
+        (e.g. stable 4.6 on the Pixhawk) calls it WPNAV_SPEED (cm/s). Try new, then old."""
+        for name, value, unit in (('WP_SPD', mps, 'm/s'), ('WPNAV_SPEED', mps * 100.0, 'cm/s')):
+            try:
+                await self.drone.param.set_param_float(name, value)
+                self.log.info(f'{name} set to {value:g} {unit}')
+                return True
+            except Exception:                           # noqa: BLE001  (param does not exist)
+                continue
+        self.log.error('could not set cruise speed: neither WP_SPD nor WPNAV_SPEED exists')
+        return False
+
     async def takeoff(self):
         self.n.set_state('TAKEOFF')
         await self.drone.action.set_takeoff_altitude(self.p['search_alt'])
-        # apply the cruise speed (cruise_speed param, m/s) to ArduPilot WPNAV_SPEED (cm/s)
         if self.p['speed'] > 0:
-            try:
-                await self.drone.param.set_param_float('WPNAV_SPEED', self.p['speed'] * 100.0)
-                self.log.info(f'WPNAV_SPEED set to {self.p["speed"] * 100:.0f} cm/s')
-            except Exception as e:                      # noqa: BLE001
-                self.log.warn(f'could not set WPNAV_SPEED: {e}')
+            await self.set_cruise_speed(self.p['speed'])
         for attempt in range(3):
             try:
                 await self.drone.action.arm()
