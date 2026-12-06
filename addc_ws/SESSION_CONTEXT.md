@@ -108,6 +108,21 @@ backend gets 0 A current from ardupilot_gazebo. Test battery failsafes by settin
 | QR-only + decoy, normal | armed first time, miss → resume → QR 48 in 91 s sim → landed 0.027 m |
 | Soak run 1 (before the last two fixes) | QR 48 in 88 s, landed 0.09 m |
 
+## 4c-2. Random "can't arm" runs — WSL clock jumping (fixed)
+
+MAVProxy logged "Warning, time moved backwards" (pymavlink: host wall clock went backwards) and
+ArduPilot re-initialised its EKF / lost GPS right after START → arm refused. Cause: two services
+setting the WSL clock (WSL's host sync + Ubuntu's `systemd-timesyncd`). Fix applied on the laptop:
+`sudo systemctl disable --now systemd-timesyncd` (undo: `sudo systemctl enable --now systemd-timesyncd`).
+After the fix: 0 clock jumps, arming first try.
+
+Ground-restart bug also fixed: the new mavsdk_server could not bind UDP 14540 because the old one
+had not exited yet ("bind error: Address in use") and connect waited forever. Now the old process
+is killed AND waited for, and connect times out after 60 s (supervisor retries).
+
+Re-verified (stable clock): LOITER → MANUAL; mavsdk_server SIGKILL mid-search → emergency RTL,
+landed 0.009 m; QR-only mission → QR 48 in 91 s, landed 0.03 m; 0 unexpected crash dumps.
+
 ## 4d. Why the sim runs slower than real time
 
 Gazebo renders the camera on the **CPU** (`~/.gz/rendering/ogre2.log`: `Device Name: llvmpipe`),
@@ -140,6 +155,17 @@ accepted digits so a new code can be accepted; **ABORT → RTL** returns home.
   companion link triggers RTL; RC failsafe `FS_THR_ENABLE`; battery capacity/voltages.
 - Print the pad marker (ArUco id 0, 0.6 m); set `fence_boundary` if launch is outside the search area.
 - Hardware rules: ≤2 kg, ≤1.2 m, 2.4 GHz radio, no metal props, prop guards.
+
+## 6b. Laptop housekeeping done this session
+
+- RAM: **16 GB** installed (1 × 16 GB DDR5-5600 SO-DIMM, 1 slot empty, max 64 GB; 14.8 GB usable,
+  ~1.2 GB reserved by the AMD Radeon iGPU). Upgrade = add 1 × 16 GB DDR5-5600 SO-DIMM → 32 GB dual-channel.
+- Freed on C:: Recycle Bin 9.1 GB, npm/pip/temp caches, old Android SDK bits 3.8 GB (NDK 29,
+  build-tools 34, android-34, preview platforms, old sources, cmake 4.0.2), Python 3.13 (both installs; 3.14 kept).
+- WSL: deleted `~/PX4-Autopilot` (re-clone if needed), PX4-only apt packages (ARM toolchain etc., 2.7 GB),
+  PX4-only pip packages, apt + pip caches. WSL disk usage 22 GB → 13 GB; vhdx set sparse.
+  Full compaction of `ext4.vhdx` still needs an admin `diskpart compact vdisk`.
+- Not done (needs admin): NI Error Reporting startup entry, empty `C:\Program Files\GNU Octave` folder.
 
 ## 7. Open items
 

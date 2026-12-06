@@ -488,9 +488,15 @@ class Mission:
     async def connect(self):
         self.log.info(f'Connecting to {self.p["system_address"]} ...')
         await self.drone.connect(system_address=self.p['system_address'])
-        async for cs in self.drone.core.connection_state():
-            if cs.is_connected:
-                break
+
+        async def connected():
+            async for cs in self.drone.core.connection_state():
+                if cs.is_connected:
+                    return
+        try:
+            await asyncio.wait_for(connected(), 60.0)
+        except asyncio.TimeoutError:
+            raise RuntimeError('no vehicle heartbeat within 60 s (port busy / autopilot not running?)')
         self.log.info('Vehicle connected')
         self.streams = [asyncio.ensure_future(coro()) for coro in (
             self._position, self._heading, self._armed, self._in_air,
@@ -816,6 +822,23 @@ class Mission:
         return t['lat'], t['lon']
 
 
+def stop_server(drone, log=None):
+    """Kill this System's embedded mavsdk_server and wait for it to exit, so its UDP port
+    (14540) is free before a new server binds it ('bind error: Address in use' otherwise)."""
+    proc = getattr(drone, '_server_process', None)
+    try:
+        if proc is not None and proc.poll() is None:
+            proc.kill()
+            proc.wait(timeout=5)
+    except Exception as e:                       # noqa: BLE001
+        if log:
+            log.warn(f'could not stop old mavsdk_server cleanly: {e!r}')
+    try:
+        drone._stop_mavsdk_server()
+    except Exception:                            # noqa: BLE001
+        pass
+
+
 async def _first(stream, timeout):
     async def get():
         async for x in stream:
@@ -835,10 +858,7 @@ async def emergency_rtl(node, mission, reason):
     for t in mission.streams:
         t.cancel()
     # the old server may still hold UDP 14540; stop it so the new one can bind
-    try:
-        mission.drone._stop_mavsdk_server()
-    except Exception:                            # noqa: BLE001
-        pass
+    stop_server(mission.drone, log)
     await asyncio.sleep(1.0)
     drone = System(port=50061)                   # fresh embedded mavsdk_server on its own gRPC port
     try:
@@ -892,10 +912,7 @@ async def run_supervised(node, max_ground_restarts=3):
                 node.set_state('RECONNECT', f'link failed on the ground — restart {attempt + 1}')
                 for task in mission.streams:
                     task.cancel()
-                try:
-                    mission.drone._stop_mavsdk_server()
-                except Exception:                # noqa: BLE001
-                    pass
+                stop_server(mission.drone, log)
                 await asyncio.sleep(2.0)
                 continue
             log.fatal(f'Mission crashed: {e!r}')
