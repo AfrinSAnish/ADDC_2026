@@ -22,7 +22,11 @@ ROS interface
 
 Safety monitor (runs in parallel, any trigger -> RTL):
   mission time limit, low battery, outside boundary, lost position, GCS abort.
-  If the pilot switches to a manual mode (STABILIZE/ALT_HOLD/...), automation stops commanding.
+  If the pilot switches to a manual mode (STABILIZE/ALT_HOLD/LOITER/...), automation stops commanding.
+
+Link loss: if mavsdk_server dies (all telemetry streams end) or the mission crashes, main()
+starts a FRESH mavsdk_server, reconnects and sends RTL (unless the vehicle is on the ground or
+the pilot already has control), then waits for the landing. See emergency_rtl().
 
 Threads: rclpy spins in a background thread; MAVSDK runs on asyncio in the main thread.
 """
@@ -267,6 +271,8 @@ class Mission:
         self.home_amsl = None
         self.rtl_reason = None          # set by safety monitor
         self.manual = False
+        self.streams = []               # telemetry tasks; if they end, mavsdk_server is gone
+        self.link_dead = False
 
     # ---------- telemetry streams
     async def _position(self):
@@ -326,6 +332,9 @@ class Mission:
     async def safety_monitor(self):
         while True:
             await asyncio.sleep(0.5)
+            if not self.link_dead and any(t.done() for t in self.streams):
+                self.link_dead = True
+                self.log.error('SAFETY: MAVSDK telemetry streams ended (mavsdk_server died?)')
             if self.n.state not in ('TAKEOFF', 'SEARCH', 'CENTER', 'SCAN'):
                 continue
             t = self.tel()
@@ -350,7 +359,11 @@ class Mission:
                 self.log.error(f'SAFETY: {reason} -> RTL')
 
     def must_stop(self):
-        return self.rtl_reason is not None or self.manual
+        return self.rtl_reason is not None or self.manual or self.link_dead
+
+    def check_link(self):
+        if self.link_dead:
+            raise RuntimeError('MAVSDK link lost')
 
     # ---------- primitive moves
     async def goto(self, lat, lon, rel_alt, accept=None, timeout=None, stop_on_sighting=False):
@@ -385,9 +398,9 @@ class Mission:
             if cs.is_connected:
                 break
         self.log.info('Vehicle connected')
-        for coro in (self._position, self._heading, self._armed, self._in_air,
-                     self._mode, self._battery, self._health):
-            asyncio.ensure_future(coro())
+        self.streams = [asyncio.ensure_future(coro()) for coro in (
+            self._position, self._heading, self._armed, self._in_air,
+            self._mode, self._battery, self._health)]
         asyncio.ensure_future(self.safety_monitor())
 
     async def wait_ready(self):
@@ -398,6 +411,7 @@ class Mission:
                 have_wps = len(self.n.waypoints) > 0
             if t['gps_ok'] and t['abs_alt'] is not None and have_wps:
                 break
+            self.check_link()
             await asyncio.sleep(0.5)
         t = self.tel()
         self.home_amsl = t['abs_alt'] - t['rel_alt']   # ground level at start-up = home
@@ -406,6 +420,7 @@ class Mission:
     async def wait_start(self):
         self.n.set_state('WAIT_START', 'press START on the GCS (or ros2 topic pub --once /drone/mission_start std_msgs/msg/Empty)')
         while not (self.p['auto_start'] or self.n.start_evt.is_set()):
+            self.check_link()
             await asyncio.sleep(0.2)
         self.n.qr = None
         self.n.pub_qr_reset.publish(Empty())     # re-arm the QR detector for this run
@@ -522,6 +537,7 @@ class Mission:
             t = self.tel()
             if not t['in_air'] and not t['armed']:
                 break
+            self.check_link()
             await asyncio.sleep(0.5)
         self.n.set_state('DONE', f'landed. QR = {self.n.qr}  time = {self.n.elapsed():.0f}s')
 
@@ -543,6 +559,7 @@ class Mission:
         if self.manual:
             self.n.set_state('MANUAL', 'pilot took over — automation stopped')
             return
+        self.check_link()
         why = f'QR={self.n.qr}' if self.n.qr else (self.rtl_reason or 'QR not found')
         await self.drone.action.goto_location(*self._here(), self.home_amsl + self.p['search_alt'],
                                               float('nan'))   # climb before RTL
@@ -554,6 +571,72 @@ class Mission:
         return t['lat'], t['lon']
 
 
+async def _first(stream, timeout):
+    async def get():
+        async for x in stream:
+            return x
+    return await asyncio.wait_for(get(), timeout)
+
+
+async def emergency_rtl(node, mission, reason):
+    """Mission crashed or mavsdk_server died. Start a NEW mavsdk_server, reconnect, send RTL
+    (unless on the ground or the pilot has control) and wait for the landing."""
+    log = node.get_logger()
+    if mission.manual:
+        log.warn('pilot has control — not sending emergency RTL')
+        return
+    node.set_state('EMERGENCY', f'{reason} — reconnecting to send RTL')
+    # the old server may still hold UDP 14540; stop it so the new one can bind
+    try:
+        mission.drone._stop_mavsdk_server()
+    except Exception:                            # noqa: BLE001
+        pass
+    await asyncio.sleep(1.0)
+    drone = System(port=50061)                   # fresh embedded mavsdk_server on its own gRPC port
+    try:
+        await drone.connect(system_address=node.p['system_address'])
+    except Exception as e:                       # noqa: BLE001
+        log.fatal(f'EMERGENCY: could not start mavsdk_server ({e!r}) — TAKE MANUAL CONTROL / RTL NOW')
+        return
+    for attempt in range(1, 6):
+        try:
+            async def connected():
+                async for cs in drone.core.connection_state():
+                    if cs.is_connected:
+                        return
+            await asyncio.wait_for(connected(), 15)
+            if not await _first(drone.telemetry.in_air(), 5):
+                node.set_state('DONE', f'{reason} — vehicle on the ground, nothing to do')
+                return
+            mode = await _first(drone.telemetry.flight_mode(), 5)
+            if mode in MANUAL_MODES:
+                node.set_state('MANUAL', f'{reason} — pilot has control ({mode.name}), no RTL sent')
+                return
+            await drone.action.return_to_launch()
+            log.error('EMERGENCY: RTL sent, waiting for landing')
+            node.set_state('EMERGENCY', f'{reason} — RTL sent, returning home')
+            async for a in drone.telemetry.in_air():
+                if not a:
+                    break
+            node.set_state('DONE', f'{reason} — emergency RTL, landed')
+            return
+        except Exception as e:                   # noqa: BLE001
+            log.error(f'EMERGENCY RTL attempt {attempt}/5 failed: {e!r}')
+            await asyncio.sleep(2.0)
+    log.fatal('EMERGENCY: could not send RTL — TAKE MANUAL CONTROL / RTL FROM THE GCS NOW')
+
+
+async def run_supervised(node):
+    mission = Mission(node)
+    try:
+        await mission.run()
+    except asyncio.CancelledError:
+        raise
+    except Exception as e:                       # noqa: BLE001
+        node.get_logger().fatal(f'Mission crashed: {e!r}')
+        await emergency_rtl(node, mission, f'mission crashed: {e}')
+
+
 def main():
     rclpy.init()
     node = MissionNode()
@@ -561,12 +644,9 @@ def main():
     ex.add_node(node)
     threading.Thread(target=ex.spin, daemon=True).start()
     try:
-        asyncio.run(Mission(node).run())
+        asyncio.run(run_supervised(node))
     except KeyboardInterrupt:
         pass
-    except Exception as e:                       # noqa: BLE001
-        node.get_logger().fatal(f'Mission crashed: {e!r}  — take manual control / RTL from MAVProxy')
-        raise
     finally:
         ex.shutdown()
         node.destroy_node()
